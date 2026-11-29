@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -16,6 +17,7 @@ import '../services/media_extract.dart';
 import '../services/settings_store.dart';
 import '../services/subtitle_parser.dart';
 import '../services/youtube_service.dart';
+import '../services/user_facing_error.dart';
 
 const _uuid = Uuid();
 
@@ -65,6 +67,30 @@ class LibraryController extends ChangeNotifier {
   TodayStats today = const TodayStats();
   bool ready = false;
   String? error;
+  final Map<String, PipelineStatus> pipelines = {};
+  final Set<String> _pipelineLocks = {};
+
+  PipelineStatus? pipelineOf(String videoId) => pipelines[videoId];
+
+  void _setPipeline(
+    String id,
+    String message, {
+    double? fraction,
+    bool running = true,
+    bool error = false,
+  }) {
+    pipelines[id] = PipelineStatus(
+      message: message,
+      fraction: fraction,
+      running: running,
+      error: error,
+    );
+    notifyListeners();
+  }
+
+  void _clearPipeline(String id) {
+    if (pipelines.remove(id) != null) notifyListeners();
+  }
 
   Future<void> load() async {
     try {
@@ -74,7 +100,7 @@ class LibraryController extends ChangeNotifier {
       ready = true;
       error = null;
     } catch (e) {
-      error = e.toString();
+      error = userFacingError(e);
     }
     notifyListeners();
   }
@@ -135,6 +161,7 @@ class LibraryController extends ChangeNotifier {
       // Allow hiding? Keep demo always; user can still delete local copies only.
     }
     await _db.deleteVideo(id);
+    _clearPipeline(id);
     await load();
   }
 
@@ -179,36 +206,83 @@ class LibraryController extends ChangeNotifier {
     return (await _db.videoById(id))!;
   }
 
-  Future<VideoItem> importYoutube(String url) async {
+  Future<VideoItem> importYoutube(
+    String url, {
+    void Function(String message, double? fraction)? onProgress,
+  }) async {
+    onProgress?.call('正在获取视频信息…', null);
     final result = await _youtube.fetch(url);
     final id = 'yt-${result.videoId}';
     final existing = await _db.videoById(id);
+    final decision = CaptionImportDecision.decide(
+      officialCues: result.cues,
+      hasAsr: _settings.settings.hasAsr,
+    );
+
+    var captionSource = existing?.captionSource ?? CaptionSource.none;
+    var sentenceCount = existing?.sentenceCount ?? 0;
+    if (decision.plan == CaptionImportPlan.official) {
+      captionSource = CaptionSource.official;
+      sentenceCount = result.cues.length;
+    }
+
     final video = VideoItem(
       id: id,
       title: result.title,
       sourceType: VideoSourceType.youtube,
       uri: 'https://www.youtube.com/watch?v=${result.videoId}',
       youtubeId: result.videoId,
-      durationMs: result.duration?.inMilliseconds,
-      captionSource:
-          result.cues.isEmpty ? CaptionSource.none : CaptionSource.official,
+      durationMs: result.duration?.inMilliseconds ?? existing?.durationMs,
+      captionSource: captionSource,
       createdAt: existing?.createdAt ?? DateTime.now(),
       lastOpenedAt: DateTime.now(),
-      sentenceCount: result.cues.length,
+      sentenceCount: sentenceCount,
     );
     await _db.upsertVideo(video);
-    if (result.cues.isNotEmpty) {
+    if (decision.plan == CaptionImportPlan.official) {
       await _db.replaceSentences(id, _cuesToSentences(id, result.cues));
     }
     await load();
-    return (await _db.videoById(id))!;
+    var item = (await _db.videoById(id))!;
+
+    if (decision.plan == CaptionImportPlan.official) {
+      if (_settings.settings.hasDeepseek) {
+        onProgress?.call('正在翻译并整理字幕…', null);
+        _setPipeline(id, '正在翻译并整理字幕…');
+        try {
+          await organizeWithAi(item);
+          item = (await _db.videoById(id))!;
+        } catch (_) {
+          // Keep English cards; 「整理译文」 remains available.
+        }
+        _clearPipeline(id);
+      }
+      return item;
+    }
+
+    if (item.hasCaptions) {
+      return item;
+    }
+
+    if (decision.plan == CaptionImportPlan.configureAsr) {
+      _setPipeline(
+        id,
+        '没有公开字幕。请到「我的 → 模型与识别」配置语音识别，配置后可在播放页点「开始转写」。也可以导入本地 SRT。',
+        running: false,
+        error: true,
+      );
+      return item;
+    }
+
+    unawaited(transcribeWithAsr(item).catchError((Object _) {}));
+    return item;
   }
 
   Future<void> attachSubtitles(VideoItem video, String subtitlePath) async {
     final raw = await File(subtitlePath).readAsString();
     final cues = SubtitleParser.parse(raw, fileName: subtitlePath);
     if (cues.isEmpty) {
-      throw StateError('没能从这份字幕文件里读出带时间的句子，请确认是 SRT 或 VTT。');
+      throw CaptionPipelineException('没能从这份字幕文件里读出带时间的句子，请确认是 SRT 或 VTT。');
     }
     final source = subtitlePath.toLowerCase().endsWith('.vtt')
         ? CaptionSource.vtt
@@ -220,7 +294,7 @@ class LibraryController extends ChangeNotifier {
 
   Future<void> attachCues(VideoItem video, List<TimedCue> cues, CaptionSource source) async {
     if (cues.isEmpty) {
-      throw StateError('没有可用的句子。');
+      throw CaptionPipelineException('没有可用的句子。');
     }
     await _db.replaceSentences(video.id, _cuesToSentences(video.id, cues));
     await _db.upsertVideo(video.copyWith(captionSource: source, sentenceCount: cues.length));
@@ -228,27 +302,146 @@ class LibraryController extends ChangeNotifier {
   }
 
   Future<void> transcribeWithAsr(VideoItem video) async {
-    if (video.isYoutube) {
-      throw StateError('在线 YouTube 视频无法在手机上直接抽音。请下载后按本地视频导入，或改用 SRT。');
-    }
     if (video.isAsset) {
-      throw StateError('演示短片已经带有字幕，无需识别。');
+      throw CaptionPipelineException('演示短片已经带有字幕，无需识别。');
     }
-    final dir = await getApplicationDocumentsDirectory();
-    final dest = p.join(dir.path, 'asr', '${video.id}.m4a');
-    await Directory(p.dirname(dest)).create(recursive: true);
-    await MediaExtract.extractAudio(video.uri, dest);
-    final cues = await AsrClient(_settings.settings).transcribeFile(dest);
-    if (cues.isEmpty) {
-      throw StateError('识别完成，但没有得到带时间戳的句子。请改用本地 SRT / VTT。');
+    if (_pipelineLocks.contains(video.id)) return;
+    if (video.isYoutube && (video.youtubeId == null || video.youtubeId!.isEmpty)) {
+      throw CaptionPipelineException('缺少 YouTube 视频编号，无法拉取音轨。');
     }
-    await attachCues(video, cues, CaptionSource.asr);
+    if (!_settings.settings.hasAsr) {
+      final msg =
+          '还没有配置语音识别。请到「我的 → 模型与识别」填写 ${_settings.settings.asrProvider.label} 的接口和密钥；也可以直接导入本地 SRT / VTT 字幕。';
+      _setPipeline(video.id, msg, running: false, error: true);
+      throw CaptionPipelineException(msg);
+    }
+    _pipelineLocks.add(video.id);
+    String? audioPath;
+    try {
+      final cache = await getTemporaryDirectory();
+      final dir = p.join(cache.path, 'asr');
+      await Directory(dir).create(recursive: true);
+      if (video.isYoutube) {
+        _setPipeline(video.id, '没有公开字幕，正在拉取音轨…');
+        audioPath = await _youtube.downloadAudio(
+          videoId: video.youtubeId!,
+          destDir: dir,
+          fileStem: video.id,
+          onProgress: (received, total) {
+            final frac = (total != null && total > 0) ? received / total : null;
+            final pct = frac == null ? '' : ' ${(frac * 100).clamp(0, 100).round()}%';
+            _setPipeline(video.id, '没有公开字幕，正在拉取音轨$pct…', fraction: frac);
+          },
+        );
+      } else {
+        _setPipeline(video.id, '正在分离音轨…');
+        audioPath = p.join(dir, '${video.id}.m4a');
+        await MediaExtract.extractAudio(video.uri, audioPath);
+      }
+      await _transcribePreparedAudio(video, audioPath);
+      if (_settings.settings.hasDeepseek) {
+        _setPipeline(video.id, '正在翻译并整理字幕…');
+        try {
+          await organizeWithAi(video);
+        } catch (_) {}
+      }
+      _clearPipeline(video.id);
+    } catch (e) {
+      final msg = userFacingError(e, fallback: '转写没有完成。请稍后重试，或改用本地视频和 SRT。');
+      _setPipeline(video.id, msg, running: false, error: true);
+      throw CaptionPipelineException(msg);
+    } finally {
+      _pipelineLocks.remove(video.id);
+      final path = audioPath;
+      if (path != null) {
+        try {
+          final file = File(path);
+          if (await file.exists()) await file.delete();
+        } catch (_) {}
+      }
+    }
+  }
+
+  Future<void> _transcribePreparedAudio(VideoItem video, String audioPath) async {
+    final fileLen = await File(audioPath).length();
+    var durationMs = video.durationMs ?? 0;
+    if (durationMs <= 0) {
+      durationMs = await MediaExtract.durationMs(audioPath) ?? 0;
+    }
+    const chunkMs = 150 * 1000;
+    final tight = _settings.settings.asrProvider == AsrProvider.aliyunBailian &&
+        !_settings.settings.effectiveAsrModel.contains('filetrans');
+    final tooBig = tight && fileLen > 7 * 1024 * 1024;
+    final shouldChunk = durationMs > 0 && (tooBig || durationMs > chunkMs);
+
+    if (!shouldChunk) {
+      _setPipeline(video.id, '正在转写音轨…');
+      final cues = await AsrClient(_settings.settings).transcribeFile(audioPath);
+      if (cues.isEmpty) {
+        throw CaptionPipelineException('识别完成，但没有得到带时间戳的句子。请改用本地 SRT / VTT。');
+      }
+      await attachCues(video, cues, CaptionSource.asr);
+      return;
+    }
+
+    final all = <TimedCue>[];
+    var start = 0;
+    var index = 0;
+    final totalChunks = (durationMs / chunkMs).ceil();
+    while (start < durationMs) {
+      final end = start + chunkMs > durationMs ? durationMs : start + chunkMs;
+      index += 1;
+      _setPipeline(
+        video.id,
+        '正在转写音轨（第 $index/$totalChunks 段）…',
+        fraction: (index - 1) / totalChunks,
+      );
+      final slice = p.join(p.dirname(audioPath), '${video.id}_$start.m4a');
+      var usedSlice = false;
+      try {
+        await MediaExtract.sliceAudio(
+          src: audioPath,
+          dest: slice,
+          startMs: start,
+          endMs: end,
+        );
+        usedSlice = true;
+        var cues = await AsrClient(_settings.settings).transcribeFile(slice);
+        cues = offsetCues(cues, offsetMs: start, startIndex: all.length + 1);
+        all.addAll(cues);
+        if (all.isNotEmpty) {
+          await attachCues(video, all, CaptionSource.asr);
+        }
+      } catch (_) {
+        if (all.isEmpty) {
+          _setPipeline(video.id, '正在转写整段音轨…');
+          final cues = await AsrClient(_settings.settings).transcribeFile(audioPath);
+          if (cues.isEmpty) {
+            throw CaptionPipelineException('识别完成，但没有得到带时间戳的句子。请改用本地 SRT / VTT。');
+          }
+          await attachCues(video, cues, CaptionSource.asr);
+          return;
+        }
+        break;
+      } finally {
+        if (usedSlice) {
+          try {
+            final f = File(slice);
+            if (await f.exists()) await f.delete();
+          } catch (_) {}
+        }
+      }
+      start = end;
+    }
+    if (all.isEmpty) {
+      throw CaptionPipelineException('识别完成，但没有得到带时间戳的句子。请改用本地 SRT / VTT。');
+    }
   }
 
   Future<void> organizeWithAi(VideoItem video) async {
     final sentences = await _db.sentencesFor(video.id);
     if (sentences.isEmpty) {
-      throw StateError('还没有字幕，无法整理。请先导入 SRT 或进行语音识别。');
+      throw CaptionPipelineException('还没有字幕，无法整理。请先导入 SRT 或进行语音识别。');
     }
     final client = DeepseekClient(_settings.settings);
     const size = 35;

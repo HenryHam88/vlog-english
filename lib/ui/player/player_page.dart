@@ -14,9 +14,11 @@ import 'package:wakelock_plus/wakelock_plus.dart';
 import 'package:youtube_player_flutter/youtube_player_flutter.dart';
 
 import '../../models/models.dart';
+import '../../services/user_facing_error.dart';
 import '../../services/playback.dart';
 import '../../state/controllers.dart';
 import '../flashcards/flashcards_page.dart';
+import '../settings/settings_page.dart';
 import '../widgets/app_buttons.dart';
 import 'seek_bar.dart';
 import 'sentence_roller.dart';
@@ -55,10 +57,14 @@ class _PlayerPageState extends State<PlayerPage> {
   VideoItem get _video => widget.video;
   bool get _shadow => widget.mode == PlayerMode.shadowing;
 
+  late final LibraryController _library;
+
   @override
   void initState() {
     super.initState();
     WakelockPlus.enable();
+    _library = context.read<LibraryController>();
+    _library.addListener(_onLibrary);
     _clock.addListener(_onTick);
     _boot();
   }
@@ -69,7 +75,14 @@ class _PlayerPageState extends State<PlayerPage> {
     final list = await library.sentencesFor(_video.id);
     await _clock.attach(_video);
     if (!mounted) return;
-    setState(() => _sentences = list);
+    final pipe = _library.pipelineOf(_video.id);
+    setState(() {
+      _sentences = list;
+      if (pipe != null) {
+        _status = pipe.message;
+        _busy = pipe.running;
+      }
+    });
     if (list.isNotEmpty) {
       _favorited = await study.isFavorited(
         kind: FavoriteKind.sentence,
@@ -77,6 +90,45 @@ class _PlayerPageState extends State<PlayerPage> {
         sentenceId: list.first.id,
       );
       if (mounted) setState(() {});
+    }
+  }
+
+  void _onLibrary() {
+    if (!mounted) return;
+    unawaited(_reloadSentences());
+  }
+
+  Future<void> _reloadSentences() async {
+    final list = await _library.sentencesFor(_video.id);
+    if (!mounted) return;
+    final pipe = _library.pipelineOf(_video.id);
+    final sameLen = list.length == _sentences.length;
+    final sameText = sameLen &&
+        (list.isEmpty ||
+            (list.last.enText == _sentences.last.enText &&
+                list.last.zhText == _sentences.last.zhText &&
+                list.first.zhText == _sentences.first.zhText));
+    if (sameText && pipe?.message == _status) {
+      // Still refresh status when a pipeline is running or just finished.
+      if (pipe == null && _status != null && _sentences.isNotEmpty) {
+        setState(() => _status = null);
+      }
+      return;
+    }
+    setState(() {
+      _sentences = list;
+      if (pipe != null) {
+        _status = pipe.message;
+        _busy = pipe.running;
+      } else if (list.isNotEmpty) {
+        _busy = false;
+        if (_status != null && _status!.contains('正在')) {
+          _status = '字幕已就绪，共 ${list.length} 句。';
+        }
+      }
+    });
+    if (list.isNotEmpty) {
+      _syncIndexTo(_clock.position);
     }
   }
 
@@ -290,7 +342,7 @@ class _PlayerPageState extends State<PlayerPage> {
         _index = 0;
       });
     } catch (e) {
-      if (mounted) setState(() => _status = '$e');
+      if (mounted) setState(() => _status = userFacingError(e));
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -312,7 +364,7 @@ class _PlayerPageState extends State<PlayerPage> {
         _status = '识别完成，共 ${list.length} 句。时间轴未改动。';
       });
     } catch (e) {
-      if (mounted) setState(() => _status = '$e');
+      if (mounted) setState(() => _status = userFacingError(e));
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -333,7 +385,7 @@ class _PlayerPageState extends State<PlayerPage> {
         _status = '整理完成。';
       });
     } catch (e) {
-      if (mounted) setState(() => _status = '$e');
+      if (mounted) setState(() => _status = userFacingError(e));
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -366,6 +418,7 @@ class _PlayerPageState extends State<PlayerPage> {
   @override
   void dispose() {
     WakelockPlus.disable();
+    _library.removeListener(_onLibrary);
     _clock.removeListener(_onTick);
     _clock.dispose();
     _scroll.dispose();
@@ -436,8 +489,23 @@ class _PlayerPageState extends State<PlayerPage> {
                     if (_sentences.isEmpty)
                       Expanded(child: _EmptyCaptions(
                         busy: _busy,
+                        message: _library.pipelineOf(_video.id)?.message ?? _status,
+                        running: _library.pipelineOf(_video.id)?.running ?? _busy,
+                        failed: _library.pipelineOf(_video.id)?.error ?? false,
+                        isYoutube: _video.isYoutube,
+                        hasAsr: context.watch<SettingsController>().settings.hasAsr,
                         onImport: _importSrt,
                         onAsr: _runAsr,
+                        onSettings: () {
+                          Navigator.of(context).push(
+                            MaterialPageRoute(
+                              builder: (_) => Scaffold(
+                                appBar: AppBar(title: const Text('模型与识别')),
+                                body: const SettingsPage(),
+                              ),
+                            ),
+                          );
+                        },
                       ))
                     else
                       Expanded(
@@ -695,31 +763,93 @@ class _Poster extends StatelessWidget {
 }
 
 class _EmptyCaptions extends StatelessWidget {
-  const _EmptyCaptions({required this.busy, required this.onImport, required this.onAsr});
+  const _EmptyCaptions({
+    required this.busy,
+    required this.onImport,
+    required this.onAsr,
+    required this.onSettings,
+    this.message,
+    this.running = false,
+    this.failed = false,
+    this.isYoutube = false,
+    this.hasAsr = false,
+  });
   final bool busy;
   final VoidCallback onImport;
   final VoidCallback onAsr;
+  final VoidCallback onSettings;
+  final String? message;
+  final bool running;
+  final bool failed;
+  final bool isYoutube;
+  final bool hasAsr;
 
   @override
   Widget build(BuildContext context) {
+    final body = message?.trim().isNotEmpty == true
+        ? message!
+        : running
+            ? (isYoutube ? '没有公开字幕，正在准备音轨…' : '正在准备音轨…')
+            : isYoutube
+                ? '还没有带时间轴的字幕。导入时会先尝试公开字幕；没有的话会自动转写音轨。请先在「我的 → 模型与识别」配置语音识别。若拉取失败，再导入本地 SRT。'
+                : '请导入本地 SRT / VTT，或在「我的 → 模型与识别」配置语音识别后，对这段视频的音轨做转写。';
     return Padding(
       padding: const EdgeInsets.all(28),
       child: Column(
         mainAxisAlignment: MainAxisAlignment.center,
         children: [
-          Icon(Icons.subtitles_off_outlined, size: 40, color: Theme.of(context).colorScheme.onSurfaceVariant),
+          if (running)
+            const Padding(
+              padding: EdgeInsets.only(bottom: 16),
+              child: SizedBox(
+                width: 28,
+                height: 28,
+                child: CircularProgressIndicator(strokeWidth: 2.6),
+              ),
+            )
+          else
+            Icon(
+              failed ? Icons.info_outline_rounded : Icons.subtitles_off_outlined,
+              size: 40,
+              color: Theme.of(context).colorScheme.onSurfaceVariant,
+            ),
           const SizedBox(height: 12),
-          const Text('还没有带时间轴的字幕', textAlign: TextAlign.center),
+          Text(
+            running ? '正在生成同步字幕' : '还没有带时间轴的字幕',
+            textAlign: TextAlign.center,
+            style: Theme.of(context).textTheme.titleMedium,
+          ),
           const SizedBox(height: 8),
           Text(
-            '请导入本地 SRT / VTT，或在「我的 → 模型与识别」配置语音识别后，对这段视频的音轨做转写。',
+            body,
             style: Theme.of(context).textTheme.bodySmall,
             textAlign: TextAlign.center,
           ),
-          const SizedBox(height: 18),
-          PillButton(label: '导入 SRT / VTT', icon: Icons.subtitles_outlined, expand: true, onPressed: busy ? null : onImport),
-          const SizedBox(height: 10),
-          PillOutlineButton(label: '用语音识别生成字幕', icon: Icons.mic_none_rounded, expand: true, onPressed: busy ? null : onAsr),
+          if (!running) ...[
+            const SizedBox(height: 18),
+            if (!hasAsr)
+              PillButton(
+                label: '去设置识别',
+                icon: Icons.tune_rounded,
+                expand: true,
+                onPressed: onSettings,
+              ),
+            if (!hasAsr) const SizedBox(height: 10),
+            PillButton(
+              label: hasAsr ? '开始转写' : '用语音识别生成字幕',
+              icon: Icons.mic_none_rounded,
+              expand: true,
+              tone: hasAsr ? PillTone.primary : PillTone.neutral,
+              onPressed: busy ? null : onAsr,
+            ),
+            const SizedBox(height: 10),
+            PillOutlineButton(
+              label: '导入 SRT / VTT',
+              icon: Icons.subtitles_outlined,
+              expand: true,
+              onPressed: busy ? null : onImport,
+            ),
+          ],
         ],
       ),
     );

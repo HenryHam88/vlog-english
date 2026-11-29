@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
 import '../../models/models.dart';
+import '../../services/user_facing_error.dart';
 import '../../state/controllers.dart';
 import '../../theme/app_theme.dart';
 import '../player/player_page.dart';
@@ -120,7 +121,7 @@ class HomePage extends StatelessWidget {
                               const SizedBox(height: 12),
                               Text('YouTube 链接', style: Theme.of(context).textTheme.titleMedium),
                               const SizedBox(height: 4),
-                              Text('有公开字幕再同步', style: Theme.of(context).textTheme.bodySmall),
+                              Text('没有公开字幕时自动转写', style: Theme.of(context).textTheme.bodySmall),
                             ],
                           ),
                         ),
@@ -225,7 +226,7 @@ class HomePage extends StatelessWidget {
       await _open(context, item, PlayerMode.watch);
     } catch (e) {
       if (!context.mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('导入失败：$e')));
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('导入失败：${userFacingError(e)}')));
     }
   }
 
@@ -245,7 +246,7 @@ class HomePage extends StatelessWidget {
               Text('粘贴 YouTube 链接', style: Theme.of(ctx).textTheme.titleLarge),
               const SizedBox(height: 8),
               Text(
-                '只有存在公开字幕时才能自动同步句子。获取失败时，请改用本地视频和 SRT。',
+                '会先尝试公开字幕；没有的话会在后台拉取音轨并转写，不必先把整部影片存到相册。请先在「我的 → 模型与识别」配置语音识别。若拉取音轨失败，再改用本地视频和 SRT。',
                 style: Theme.of(ctx).textTheme.bodySmall,
               ),
               const SizedBox(height: 16),
@@ -258,7 +259,7 @@ class HomePage extends StatelessWidget {
               ),
               const SizedBox(height: 16),
               PillButton(
-                label: '获取视频',
+                label: '开始导入',
                 icon: Icons.download_rounded,
                 expand: true,
                 onPressed: () => Navigator.pop(ctx, controller.text.trim()),
@@ -270,25 +271,44 @@ class HomePage extends StatelessWidget {
       },
     );
     if (url == null || url.isEmpty || !context.mounted) return;
-    showDialog(
+    final progress = ValueNotifier<String>('正在获取视频信息…');
+    showDialog<void>(
       context: context,
       barrierDismissible: false,
-      builder: (_) => const Center(child: CircularProgressIndicator()),
+      builder: (_) => AlertDialog(
+        content: ValueListenableBuilder<String>(
+          valueListenable: progress,
+          builder: (_, message, _) => Row(
+            children: [
+              const SizedBox(
+                width: 28,
+                height: 28,
+                child: CircularProgressIndicator(strokeWidth: 2.6),
+              ),
+              const SizedBox(width: 16),
+              Expanded(child: Text(message)),
+            ],
+          ),
+        ),
+      ),
     );
     try {
-      final item = await library.importYoutube(url);
+      final item = await library.importYoutube(
+        url,
+        onProgress: (message, _) => progress.value = message,
+      );
       if (!context.mounted) return;
       Navigator.of(context).pop(); // progress
-      if (item.captionSource == CaptionSource.none) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('已添加视频，但没有获取到公开字幕。可在播放页导入 SRT，或配置语音识别。')),
-        );
-      }
+      progress.dispose();
       await _open(context, item, PlayerMode.watch);
     } catch (e) {
-      if (!context.mounted) return;
-      Navigator.of(context).pop();
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$e')));
+      if (context.mounted) {
+        Navigator.of(context).pop();
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(userFacingError(e, fallback: '导入没有完成，请稍后重试。'))),
+        );
+      }
+      progress.dispose();
     }
   }
 }
@@ -336,15 +356,18 @@ class _VideoTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final library = context.read<LibraryController>();
-    final cap = switch (video.captionSource) {
-      CaptionSource.official => '公开字幕',
-      CaptionSource.srt => 'SRT 字幕',
-      CaptionSource.vtt => 'VTT 字幕',
-      CaptionSource.asr => '语音识别',
-      CaptionSource.demo => '演示字幕',
-      CaptionSource.none => '暂无字幕',
-    };
+    final library = context.watch<LibraryController>();
+    final pipe = library.pipelineOf(video.id);
+    final cap = pipe != null && (pipe.running || (!video.hasCaptions && pipe.error))
+        ? (pipe.running ? '正在生成字幕' : '字幕未完成')
+        : switch (video.captionSource) {
+            CaptionSource.official => '公开字幕',
+            CaptionSource.srt => 'SRT 字幕',
+            CaptionSource.vtt => 'VTT 字幕',
+            CaptionSource.asr => '语音识别',
+            CaptionSource.demo => '演示字幕',
+            CaptionSource.none => '暂无字幕',
+          };
     Widget poster() {
       if (video.posterPath != null && video.posterPath!.startsWith('assets/')) {
         return Image.asset(video.posterPath!, fit: BoxFit.cover);

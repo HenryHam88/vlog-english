@@ -37,7 +37,7 @@ Watch & Shadow is an open-source Android app for learning English from video. Fi
 
 ## Features
 
-- **Watch only** — local video or YouTube, bilingual sentence cards synced to the player clock. No microphone on this screen.
+- **Watch only** — local video or YouTube, bilingual sentence cards synced to the player clock. Pasting a YouTube link tries public captions first, then transcribes the audio in the background if needed. No microphone on this screen.
 - **Shadowing** — a separate entry. A line plays, then the app auto-pauses for a window slightly longer than that line. You can record and play your take against the original. No score; no auto-advance after recording. Optional single-sentence loop.
 - **Flashcards** — a per-video deck and a de-duplicated master deck. Cards come only from a word you tapped, something you favorited, or an AI suggestion you confirmed.
 - **CET-4 / CET-6** — built-in alphabetical lists extracted from ECDICT (MIT). See which words from this video, or from the whole list, you have not learned yet, in list order.
@@ -60,9 +60,10 @@ Signing certificate SHA-256: `0C:96:97:41:BC:ED:A1:A6:06:74:40:AD:CF:3A:46:04:4C
 
 ## Known limitations
 
-- Importing or playing YouTube needs a network path to YouTube. Public caption fetching is fragile and ToS-sensitive; if it fails, use a local video plus an SRT/VTT file (this is also the more reliable path on mainland networks).
+- Importing or playing YouTube needs a network path to YouTube. The app first tries official/public captions; if none exist, it downloads audio-only media into the app sandbox and transcribes it (an ASR key must be set in Settings). Caption and audio endpoints are fragile and ToS/region sensitive. If audio cannot be fetched, fall back to a local video plus SRT/VTT — that is the fallback, not the default happy path after pasting a link.
 - Local video does not need YouTube.
 - DeepSeek and Alibaba Cloud Bailian usually work on mainland networks. OpenAI, Groq, Azure, and Deepgram need overseas reachability.
+- Automatic translation needs a DeepSeek key. Without one, English timed cards still work, and “Organize translation” remains available later.
 - The app does not analyze video frames and does not score shadowing.
 - Android only; no multi-device sync yet.
 

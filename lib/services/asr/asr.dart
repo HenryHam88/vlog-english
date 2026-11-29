@@ -89,7 +89,13 @@ class AsrClient {
         ? 'audio/wav'
         : name.endsWith('.mp3')
             ? 'audio/mpeg'
-            : 'audio/mp4';
+            : name.endsWith('.webm')
+                ? 'audio/webm'
+                : name.endsWith('.ogg') || name.endsWith('.opus')
+                    ? 'audio/ogg'
+                    : name.endsWith('.3gpp') || name.endsWith('.3gp')
+                        ? 'audio/3gpp'
+                        : 'audio/mp4';
     final payload = {
       'model': _settings.effectiveAsrModel,
       'input': {
