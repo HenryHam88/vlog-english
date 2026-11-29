@@ -1,0 +1,95 @@
+{
+  "id": "demo-harbor-cafe",
+  "title": "港口咖啡馆的早晨",
+  "title_en": "A Morning at the Harbor Cafe",
+  "video": "assets/demo/harbor_cafe.mp4",
+  "duration_ms": 70157,
+  "caption_source": "demo",
+  "attribution": "Original script and generated picture by 看片跟读, released under CC0 1.0. Spoken audio synthesized with eSpeak NG (separate GPL-3.0 license for the synthesizer, not the script).",
+  "sentences": [
+    {
+      "index": 1,
+      "start_ms": 800,
+      "end_ms": 7110,
+      "en": "Good morning. I arrived at this little harbor cafe just after sunrise.",
+      "zh": "早上好。太阳刚升起，我便到了这家小小的港口咖啡馆。"
+    },
+    {
+      "index": 2,
+      "start_ms": 7660,
+      "end_ms": 13038,
+      "en": "The windows face the water, and the light is soft and warm.",
+      "zh": "窗户正对水面，光线柔和而温暖。"
+    },
+    {
+      "index": 3,
+      "start_ms": 13588,
+      "end_ms": 18183,
+      "en": "I ordered a pot of tea and a slice of fresh bread.",
+      "zh": "我点了一壶茶，还有一片刚出炉的面包。"
+    },
+    {
+      "index": 4,
+      "start_ms": 18733,
+      "end_ms": 23668,
+      "en": "The baker told me the bread comes out of the oven at six.",
+      "zh": "面包师告诉我，面包是六点出炉的。"
+    },
+    {
+      "index": 5,
+      "start_ms": 24218,
+      "end_ms": 28749,
+      "en": "Outside, a fishing boat is coming back to the dock.",
+      "zh": "窗外，一艘渔船正返回码头。"
+    },
+    {
+      "index": 6,
+      "start_ms": 29299,
+      "end_ms": 34396,
+      "en": "I can hear the gulls, but inside the cafe it is quiet.",
+      "zh": "我听得见海鸥，但咖啡馆里很安静。"
+    },
+    {
+      "index": 7,
+      "start_ms": 34946,
+      "end_ms": 40094,
+      "en": "Traveling slowly helps me notice small, useful words.",
+      "zh": "慢慢旅行，让我更容易注意到那些小而有用的词。"
+    },
+    {
+      "index": 8,
+      "start_ms": 40644,
+      "end_ms": 45802,
+      "en": "For example, harbor means a sheltered place for boats.",
+      "zh": "比如说，harbor 指的是船只躲避风浪的港湾。"
+    },
+    {
+      "index": 9,
+      "start_ms": 46352,
+      "end_ms": 50207,
+      "en": "Dock is the platform where a boat is tied.",
+      "zh": "Dock 则是系船的平台，也就是码头。"
+    },
+    {
+      "index": 10,
+      "start_ms": 50757,
+      "end_ms": 56034,
+      "en": "A pot of tea is enough to share, or to drink slowly alone.",
+      "zh": "一壶茶，够与人分享，也够一个人慢慢喝。"
+    },
+    {
+      "index": 11,
+      "start_ms": 56584,
+      "end_ms": 62295,
+      "en": "I will stay here for half an hour and then walk along the shore.",
+      "zh": "我会在这里再坐半小时，然后沿海边走走。"
+    },
+    {
+      "index": 12,
+      "start_ms": 62845,
+      "end_ms": 69357,
+      "en": "If you like, repeat each sentence after me, and keep the words you need.",
+      "zh": "如果你愿意，可以跟读每一句，并把你需要的词留下来。"
+    }
+  ]
+}

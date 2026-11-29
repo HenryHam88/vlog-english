@@ -1,0 +1,7 @@
+演示短片《港口咖啡馆的早晨》/ A Morning at the Harbor Cafe
+
+文稿、画面与时间轴字幕由「看片跟读」项目原创制作，并以 CC0 1.0 贡献到公共领域：
+https://creativecommons.org/publicdomain/zero/1.0/
+
+英文语音使用 eSpeak NG（GPL-3.0）合成。合成器本身的许可证与文稿、画面的 CC0 授权相互独立。
+https://github.com/espeak-ng/espeak-ng

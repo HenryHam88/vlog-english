@@ -1,0 +1,14 @@
+CET-4 / CET-6 word lists bundled with 看片跟读
+
+Source: ECDICT (https://github.com/skywind3000/ECDICT)
+License: MIT License, Copyright (c) 2025 Linwei (skywind3000)
+See LICENSE-ECDICT.txt in this folder.
+
+How the lists were built
+- Lemmas were taken from ecdict.csv entries whose `tag` field includes `cet4` or `cet6`.
+- Only single tokens matching [A-Za-z][A-Za-z'-]* were kept (hyphenated words such as well-known are included; multi-word phrases are not).
+- Words are stored in lowercase and sorted A–Z. This matches the usual alphabetical arrangement of the College English Test syllabus word lists. ECDICT does not record official unit order, so we do not invent one.
+- `cet4.txt` is every lemma tagged cet4.
+- `cet6.txt` is the additional lemmas tagged cet6 but not already in cet4 (the typical “六级增补” set). The on-screen CET-6 view is CET-4 plus this file.
+
+These tags in ECDICT reflect common open tagging of the CET syllabus vocabulary; they are a learning aid, not an official exam publication.

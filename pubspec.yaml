@@ -1,0 +1,55 @@
+name: vlog_english
+description: 看片跟读：看懂英文视频，再跟读，把有用的词和句子留下来。
+publish_to: "none"
+version: 0.1.0+1
+
+environment:
+  sdk: ^3.14.0
+
+dependencies:
+  flutter:
+    sdk: flutter
+  cupertino_icons: ^1.0.8
+  material_ui: ^1.1.0
+  provider: ^6.1.5+1
+  sqflite: ^2.4.6
+  path: ^1.9.1
+  path_provider: ^2.1.6
+  shared_preferences: ^2.5.6
+  flutter_secure_storage: ^11.2.0
+  file_picker: ^13.4.0
+  http: ^1.6.0
+  video_player: ^2.10.0
+  youtube_player_flutter: ^9.1.3
+  youtube_explode_dart: ^2.5.3
+  record: ^6.1.2
+  audioplayers: ^6.5.1
+  permission_handler: ^12.0.1
+  uuid: ^4.5.1
+  intl: ^0.20.2
+  url_launcher: ^6.3.2
+  package_info_plus: ^10.2.2
+  wakelock_plus: ^1.3.3
+  collection: ^1.19.1
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+  flutter_launcher_icons: ^0.14.4
+
+flutter:
+  uses-material-design: true
+  assets:
+    - CHANGELOG.md
+    - assets/demo/
+    - assets/cet/
+    - assets/brand/
+
+flutter_launcher_icons:
+  android: true
+  ios: false
+  image_path: assets/brand/launcher.png
+  adaptive_icon_background: "#F3F0EA"
+  adaptive_icon_foreground: assets/brand/launcher.png
+  adaptive_icon_foreground_inset: 0
