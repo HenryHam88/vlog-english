@@ -1,6 +1,6 @@
 # 架构说明
 
-这份短文方便你在 0.1.0 之后继续改。应用是 Flutter 3.50，只发布 Android。
+这份短文方便你在现有版本之后继续改。应用是 Flutter 3.50，只发布 Android。
 
 ## 目录
 
@@ -13,14 +13,14 @@
 - `lib/services/deepseek_client.dart`：整理（temperature 0.2）和伴学（0.7）。默认带上关闭 thinking 的字段，若服务端拒绝未知字段会自动重试一次。
 - `lib/services/asr/asr.dart`：可插拔识别。默认阿里云百炼；OpenAI / Groq / FunASR / WhisperX 走 OpenAI 兼容的 `/v1/audio/transcriptions`。
 - `lib/services/youtube_service.dart`：用 `youtube_explode_dart` 取标题和公开字幕，失败时返回中文说明并建议改用本地视频 + SRT。
-- `lib/ui/player/player_page.dart`：只看和影子跟读共用播放页，用 `PlayerMode` 区分。AI 伴学是页内底部面板，不会盖住视频。
+- `lib/ui/player/player_page.dart`：只看和影子跟读共用播放页，用 `PlayerMode` 区分。画面底部有可拖动的胶囊形进度条（`seek_bar.dart`）。AI 伴学是页内底部面板，不会盖住视频。
 
 ## 字幕流水线
 
 1. 若有公开时间轴字幕（YouTube timedtext 或本地 SRT / VTT），按 start/end 同步滚动条。优先用官方字幕。
 2. DeepSeek 只翻译或轻度清理已经带时间的英文，返回 `{id, en, zh}`，调用方按 id 写回文本，时间戳保持不变。每批约 35 句。
 3. 没有字幕时，可对**影片自己的音轨**做识别（与播放器同一时间零点）。Android 端通过 `MainActivity` 的 `vlog_english/media` 通道用 `MediaExtractor` 抽出 m4a，再交给所选 ASR。未配置识别时，界面会说明原因并提供导入 SRT。
-4. v0.1.0 不分析画面，不做多模态「看图」。
+4. 目前不分析画面，不做多模态「看图」。
 
 ## 闪卡规则
 

@@ -136,9 +136,20 @@ class PlaybackClock extends ChangeNotifier {
     }
   }
 
+  /// Drop a pending [playUntil] auto-pause so a mid-line seek does not
+  /// pause at the old sentence end or open a stale "your turn" window.
+  void cancelPauseWindow() {
+    _pauseAt = null;
+    _onPausedAtEnd = null;
+  }
+
   Future<void> seek(Duration d) async {
-    if (fileController != null) await fileController!.seekTo(d);
-    youtubeController?.seekTo(d);
+    final max = duration;
+    var t = d;
+    if (t < Duration.zero) t = Duration.zero;
+    if (max > Duration.zero && t > max) t = max;
+    if (fileController != null) await fileController!.seekTo(t);
+    youtubeController?.seekTo(t);
     notifyListeners();
   }
 

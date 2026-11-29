@@ -16,7 +16,7 @@
 
 </div>
 
-Watch & Shadow is an open-source Android app for learning English from video. First you watch for comprehensible input; shadowing is a separate module. Cards and favorites are created only when you choose to keep a word or a sentence. Learning data stays on the device. v0.1.0 has no login.
+Watch & Shadow is an open-source Android app for learning English from video. First you watch for comprehensible input; shadowing is a separate module. Cards and favorites are created only when you choose to keep a word or a sentence. Learning data stays on the device. There is no login.
 
 ## Screenshots
 
@@ -63,7 +63,7 @@ Signing certificate SHA-256: `0C:96:97:41:BC:ED:A1:A6:06:74:40:AD:CF:3A:46:04:4C
 - Importing or playing YouTube needs a network path to YouTube. Public caption fetching is fragile and ToS-sensitive; if it fails, use a local video plus an SRT/VTT file (this is also the more reliable path on mainland networks).
 - Local video does not need YouTube.
 - DeepSeek and Alibaba Cloud Bailian usually work on mainland networks. OpenAI, Groq, Azure, and Deepgram need overseas reachability.
-- v0.1.0 does not analyze video frames and does not score shadowing.
+- The app does not analyze video frames and does not score shadowing.
 - Android only; no multi-device sync yet.
 
 ## Build from source

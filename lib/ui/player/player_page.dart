@@ -18,6 +18,7 @@ import '../../services/playback.dart';
 import '../../state/controllers.dart';
 import '../flashcards/flashcards_page.dart';
 import '../widgets/app_buttons.dart';
+import 'seek_bar.dart';
 import 'sentence_roller.dart';
 import 'tutor_panel.dart';
 import 'word_panel.dart';
@@ -44,6 +45,8 @@ class _PlayerPageState extends State<PlayerPage> {
   bool _favorited = false;
   bool _recording = false;
   bool _yourTurn = false;
+  bool _scrubbing = false;
+  int _sessionGen = 0;
   String? _recPath;
   _Panel _panel = _Panel.none;
   String? _status;
@@ -78,25 +81,59 @@ class _PlayerPageState extends State<PlayerPage> {
   }
 
   void _onTick() {
-    if (!mounted || _sentences.isEmpty || _yourTurn) return;
-    final pos = _clock.position;
-    var i = _index;
+    if (!mounted || _sentences.isEmpty || _yourTurn || _scrubbing) return;
+    _syncIndexTo(_clock.position);
+  }
+
+  /// Same mapping used during playback, after a seek, and while scrubbing.
+  int _indexAt(Duration pos) {
+    if (_sentences.isEmpty) return 0;
     for (var k = 0; k < _sentences.length; k++) {
       if (_sentences[k].contains(pos) ||
           (k == _sentences.length - 1 && pos >= _sentences[k].start)) {
-        i = k;
-        break;
+        return k;
       }
       if (pos < _sentences[k].start) {
-        i = k == 0 ? 0 : k - 1;
-        break;
+        return k == 0 ? 0 : k - 1;
       }
     }
-    if (i != _index) {
-      setState(() => _index = i);
-      _syncFavorite();
-      _scrollTo(i);
+    return _index;
+  }
+
+  void _syncIndexTo(Duration pos, {bool scroll = true, bool favorite = true}) {
+    final i = _indexAt(pos);
+    if (i == _index) return;
+    setState(() => _index = i);
+    if (scroll) _scrollTo(i);
+    if (favorite) _syncFavorite();
+  }
+
+  void _onScrubStart() {
+    _sessionGen++;
+    _clock.cancelPauseWindow();
+    setState(() {
+      _scrubbing = true;
+      _yourTurn = false;
+    });
+  }
+
+  void _onScrubUpdate(Duration pos) {
+    if (_sentences.isNotEmpty) {
+      _syncIndexTo(pos, favorite: false);
     }
+  }
+
+  Future<void> _onScrubEnd(Duration pos) async {
+    _sessionGen++;
+    _clock.cancelPauseWindow();
+    setState(() {
+      _scrubbing = false;
+      _yourTurn = false;
+    });
+    await _clock.seek(pos);
+    if (!mounted) return;
+    _syncIndexTo(_clock.position);
+    if (_sentences.isNotEmpty) await _syncFavorite();
   }
 
   Future<void> _syncFavorite() async {
@@ -123,6 +160,8 @@ class _PlayerPageState extends State<PlayerPage> {
 
   Future<void> _goTo(int i, {bool play = true}) async {
     if (i < 0 || i >= _sentences.length) return;
+    _sessionGen++;
+    _clock.cancelPauseWindow();
     setState(() {
       _index = i;
       _yourTurn = false;
@@ -143,6 +182,7 @@ class _PlayerPageState extends State<PlayerPage> {
   }
 
   Future<void> _playLine(Sentence s) async {
+    _sessionGen++;
     setState(() {
       _yourTurn = false;
       _status = null;
@@ -157,6 +197,7 @@ class _PlayerPageState extends State<PlayerPage> {
 
   Future<void> _enterYourTurn(Sentence s) async {
     if (!_shadow) return;
+    final gen = _sessionGen;
     setState(() => _yourTurn = true);
     final settings = context.read<SettingsController>().settings;
     if (settings.autoRecordOnPause) {
@@ -166,7 +207,7 @@ class _PlayerPageState extends State<PlayerPage> {
       milliseconds: (s.duration.inMilliseconds * 1.25).round().clamp(1200, 20000),
     );
     await Future<void>.delayed(wait);
-    if (!mounted) return;
+    if (!mounted || gen != _sessionGen) return;
     if (_recording) await _stopRecord();
     if (_loopLine && !_recording) {
       await _playLine(s);
@@ -374,7 +415,14 @@ class _PlayerPageState extends State<PlayerPage> {
       ),
       body: Column(
         children: [
-          _VideoPane(clock: _clock, poster: _video.posterPath, title: _video.title),
+          _VideoPane(
+            clock: _clock,
+            poster: _video.posterPath,
+            title: _video.title,
+            onSeek: _onScrubEnd,
+            onDragStart: _onScrubStart,
+            onDragUpdate: _onScrubUpdate,
+          ),
           if (_status != null)
             Padding(
               padding: const EdgeInsets.fromLTRB(20, 10, 20, 0),
@@ -500,10 +548,20 @@ class _PlayerPageState extends State<PlayerPage> {
 enum _Panel { none, tutor, word }
 
 class _VideoPane extends StatelessWidget {
-  const _VideoPane({required this.clock, this.poster, required this.title});
+  const _VideoPane({
+    required this.clock,
+    this.poster,
+    required this.title,
+    required this.onSeek,
+    this.onDragStart,
+    this.onDragUpdate,
+  });
   final PlaybackClock clock;
   final String? poster;
   final String title;
+  final ValueChanged<Duration> onSeek;
+  final VoidCallback? onDragStart;
+  final ValueChanged<Duration>? onDragUpdate;
 
   @override
   Widget build(BuildContext context) {
@@ -548,6 +606,33 @@ class _VideoPane extends StatelessWidget {
                       ),
                     ),
                   ),
+                Positioned(
+                  left: 0,
+                  right: 0,
+                  bottom: 0,
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      gradient: LinearGradient(
+                        begin: Alignment.topCenter,
+                        end: Alignment.bottomCenter,
+                        colors: [
+                          Colors.transparent,
+                          Colors.black.withValues(alpha: 0.72),
+                        ],
+                      ),
+                    ),
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(8, 28, 8, 4),
+                      child: VideoSeekBar(
+                        position: clock.position,
+                        duration: clock.duration,
+                        onSeek: onSeek,
+                        onDragStart: onDragStart,
+                        onDragUpdate: onDragUpdate,
+                      ),
+                    ),
+                  ),
+                ),
               ],
             ),
           ),

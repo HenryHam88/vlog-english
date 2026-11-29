@@ -314,7 +314,10 @@ class AppTheme {
         inactiveTrackColor: line,
         thumbColor: primary,
         overlayColor: primary.withValues(alpha: 0.12),
-        trackHeight: 4,
+        trackHeight: 8,
+        thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 9),
+        overlayShape: const RoundSliderOverlayShape(overlayRadius: 22),
+        trackShape: const RoundedRectSliderTrackShape(),
       ),
       listTileTheme: ListTileThemeData(
         iconColor: sub,
