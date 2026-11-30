@@ -197,7 +197,7 @@ class _TutorPanelState extends State<TutorPanel> {
                                         : scheme.surfaceContainerHighest,
                                     borderRadius: BorderRadius.circular(18),
                                   ),
-                                  child: Text(t.content),
+                                  child: Text(t.role == 'user' ? t.content : SuggestedCard.displayText(t.content)),
                                 ),
                               ),
                             if (_busy) const Padding(

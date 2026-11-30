@@ -14,7 +14,7 @@ Future<void> loadQaFonts() async {
   Future<ByteData> of(String path) async => ByteData.sublistView(Uint8List.fromList(await File(path).readAsBytes()));
   const cjk = '/tmp/NotoSansSC-Regular.otf';
   if (File(cjk).existsSync()) {
-    for (final family in ['sans-serif', 'Roboto', 'NotoSansSC']) {
+    for (final family in ['sans-serif', 'Roboto', 'NotoSansSC', 'FlutterTest']) {
       await (FontLoader(family)..addFont(of(cjk))).load();
     }
   }

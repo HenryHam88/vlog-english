@@ -219,6 +219,8 @@ void main() {
     expect(chatBodies, hasLength(1));
     expect(chatBodies.single['model'], 'deepseek-flash');
     expect(findT('港口的意思'), findsOneWidget);
+    expect(findT('suggest_cards'), findsNothing); // JSON block is hidden, shown as a card
+    expect(find.text('港口'), findsOneWidget);
     await shot(tester, 'qa_tutor');
     // T03 suggested card → 加入闪卡
     await tapAsync(tester, find.widgetWithText(InkWell, '加入闪卡').first);

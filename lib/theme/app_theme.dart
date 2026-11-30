@@ -157,7 +157,7 @@ class AppTheme {
         backgroundColor: bg,
         foregroundColor: text,
         centerTitle: true,
-        titleTextStyle: textTheme.titleMedium,
+        titleTextStyle: textTheme.titleMedium?.copyWith(fontFamily: 'sans-serif'),
         systemOverlayStyle: isDark
             ? SystemUiOverlayStyle.light.copyWith(statusBarColor: Colors.transparent)
             : SystemUiOverlayStyle.dark.copyWith(statusBarColor: Colors.transparent),

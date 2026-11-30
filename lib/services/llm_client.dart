@@ -174,6 +174,15 @@ class SuggestedCard {
   final String? exampleEn;
   final String? exampleZh;
 
+  /// The reply as shown to the learner: the machine-readable
+  /// ```json {"suggest_cards": …}``` block is removed (it becomes cards).
+  static String displayText(String reply) {
+    final out = reply
+        .replaceAll(RegExp(r'```json\s*\{[\s\S]*?"suggest_cards"[\s\S]*?```', caseSensitive: false), '')
+        .trim();
+    return out.isEmpty ? '（已整理出可加入闪卡的表达，见下方）' : out;
+  }
+
   static List<SuggestedCard> extract(String reply) {
     final out = <SuggestedCard>[];
     final fence = RegExp(r'```json\s*([\s\S]*?)\s*```', caseSensitive: false);

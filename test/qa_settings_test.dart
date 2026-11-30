@@ -126,7 +126,6 @@ void main() {
 
     // M03 拉取模型 with wrong key -> clear 401 error
     await tapAndSettle(tester, find.byKey(const Key('btn-fetch-models')));
-    print('RESULT: ${resultCardText(tester)}');
     expect(findT('401'), findsOneWidget);
     expect(findT('密钥不对'), findsOneWidget);
 
@@ -192,7 +191,7 @@ void main() {
       expect(find.byKey(Key('role-$r')), findsOneWidget);
     }
     final customId = find.byWidgetPredicate(
-      (w) => w.key is ValueKey<String> && '${(w.key as ValueKey<String>).value}'.startsWith('pick-provider-custom-'),
+      (w) => w.key is ValueKey<String> && (w.key as ValueKey<String>).value.startsWith('pick-provider-custom-'),
     );
     await tapAndSettle(tester, find.byKey(const Key('btn-change-organize')));
     await tapAndSettle(tester, customId);
