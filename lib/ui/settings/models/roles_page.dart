@@ -24,7 +24,9 @@ class _RolesPageState extends State<RolesPage> {
 
   Future<void> _test(ModelRole role) async {
     final s = context.read<SettingsController>().settings;
-    final b = s.roles[role] ?? RoleBinding.none;
+    var b = s.roles[role] ?? RoleBinding.none;
+    // 「讲这句（深入）」 left empty follows 伴学对话 — test what will actually run.
+    if (b.isEmpty && role == ModelRole.tutorDeep) b = s.roles[ModelRole.tutor] ?? RoleBinding.none;
     final p = s.providerById(b.providerId);
     if (b.isEmpty || p == null) {
       setState(() => _results[role] = const ConnectionTestResult(ok: false, title: '还不能测试', detail: '先选择服务商和模型。'));
@@ -34,12 +36,7 @@ class _RolesPageState extends State<RolesPage> {
       _testing.add(role);
       _results.remove(role);
     });
-    final r = await _api.test(
-      p,
-      b.model,
-      asr: role.isAsr,
-      asrSamplePath: role.isAsr ? await asrSamplePath() : null,
-    );
+    final r = await runConnectionTest(_api, p, b.model, asr: role.isAsr);
     if (!mounted) return;
     setState(() {
       _testing.remove(role);

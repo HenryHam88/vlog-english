@@ -102,7 +102,7 @@ class _ProviderDetailPageState extends State<ProviderDetailPage> {
       _result = null;
     });
     final asr = looksLikeAsrModel(model) || !_p.format.supportsChat;
-    final r = await _api.test(_p, model, asr: asr, asrSamplePath: asr ? await asrSamplePath() : null);
+    final r = await runConnectionTest(_api, _p, model, asr: asr);
     if (!mounted) return;
     setState(() {
       _testing = false;

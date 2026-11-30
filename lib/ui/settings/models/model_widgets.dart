@@ -19,6 +19,17 @@ Future<String> asrSamplePath() async {
   return f.path;
 }
 
+/// One entry point for every 测试连接 button: never throws, never hangs the
+/// button in its busy state.
+Future<ConnectionTestResult> runConnectionTest(ModelApi api, ModelProvider p, String model, {required bool asr}) async {
+  try {
+    final sample = asr ? await asrSamplePath() : null;
+    return await api.test(p, model, asr: asr, asrSamplePath: sample);
+  } catch (e) {
+    return ConnectionTestResult(ok: false, title: '测试没能完成', detail: '$e');
+  }
+}
+
 /// The card under every 测试连接 button.
 class TestResultCard extends StatelessWidget {
   const TestResultCard({super.key, required this.result});
