@@ -1,7 +1,7 @@
 name: vlog_english
 description: 看片跟读：看懂英文视频，再跟读，把有用的词和句子留下来。
 publish_to: "none"
-version: 0.1.2+3
+version: 0.1.3+4
 
 environment:
   sdk: ^3.14.0
