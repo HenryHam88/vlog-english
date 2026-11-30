@@ -63,7 +63,7 @@ Signing certificate SHA-256: `0C:96:97:41:BC:ED:A1:A6:06:74:40:AD:CF:3A:46:04:4C
 - Importing or playing YouTube needs a network path to YouTube. The app first tries official/public captions; if none exist, it downloads audio-only media into the app sandbox and transcribes it (an ASR key must be set in Settings). Caption and audio endpoints are fragile and ToS/region sensitive. If audio cannot be fetched, fall back to a local video plus SRT/VTT — that is the fallback, not the default happy path after pasting a link.
 - Local video does not need YouTube.
 - DeepSeek and Alibaba Cloud Bailian usually work on mainland networks. OpenAI, Groq, Azure, and Deepgram need overseas reachability.
-- Automatic translation needs a DeepSeek key. Without one, English timed cards still work, and “Organize translation” remains available later.
+- Automatic translation needs a model assigned to “Organize & translate” (Me → Models → Model roles). Providers are configured once (DeepSeek, Bailian, OpenAI, Groq, Deepgram or any OpenAI-compatible custom endpoint), each with “Fetch models” and “Test connection”. Without one, English timed cards still work, and “Organize translation” remains available later.
 - The app does not analyze video frames and does not score shadowing.
 - Android only; no multi-device sync yet.
 
