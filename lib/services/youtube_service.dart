@@ -52,9 +52,7 @@ class YoutubeService {
         duration = video.duration;
       } on VideoUnplayableException catch (e) {
         if (e is! VideoUnavailableException) {
-          throw YoutubeImportException(
-            '这个视频不能在应用外播放（可能是会员、年龄或地区限制）。可以换一个视频，或改用「导入本地视频」。',
-          );
+          throw YoutubeImportException('这个视频不能在应用外播放（可能是会员、年龄或地区限制）。可以换一个视频，或改用「导入本地视频」。');
         }
         // "Unavailable" is also what YouTube answers when it rate-limits the
         // watch page; the lighter oEmbed endpoint usually still works.
@@ -66,31 +64,23 @@ class YoutubeService {
       String? lang;
       String? captionError;
       try {
-        final manifest =
-            await _retry(() => yt.videos.closedCaptions.getManifest(id));
+        final manifest = await _retry(() => yt.videos.closedCaptions.getManifest(id));
         for (final track in rankTracks(manifest.tracks.toList())) {
           try {
-            final caption = await _retry(() => yt.videos.closedCaptions.get(track),
-                backoffMs: 1500);
+            final caption = await _retry(() => yt.videos.closedCaptions.get(track), backoffMs: 1500);
             final got = [
               for (var i = 0; i < caption.captions.length; i++)
                 TimedCue(
                   index: i + 1,
                   startMs: caption.captions[i].offset.inMilliseconds,
-                  endMs: (caption.captions[i].offset + caption.captions[i].duration)
-                      .inMilliseconds,
+                  endMs: (caption.captions[i].offset + caption.captions[i].duration).inMilliseconds,
                   text: caption.captions[i].text.replaceAll('\n', ' ').trim(),
                 ),
             ].where((c) => c.text.isNotEmpty && c.endMs > c.startMs).toList();
             if (got.isNotEmpty) {
               cues = [
                 for (var i = 0; i < got.length; i++)
-                  TimedCue(
-                    index: i + 1,
-                    startMs: got[i].startMs,
-                    endMs: got[i].endMs,
-                    text: got[i].text,
-                  ),
+                  TimedCue(index: i + 1, startMs: got[i].startMs, endMs: got[i].endMs, text: got[i].text),
               ];
               lang = track.language.code;
               break;
@@ -134,8 +124,7 @@ class YoutubeService {
           'clientVersion': '1.02',
           'deviceMake': 'Apple',
           'deviceModel': 'RealityDevice17,1',
-          'userAgent':
-              'Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15',
+          'userAgent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15',
           'osName': 'visionOS',
           'osVersion': '26.5.23O471',
           'hl': 'en',
@@ -149,11 +138,11 @@ class YoutubeService {
   );
 
   static List<YoutubeApiClient> get audioClients => [
-        visionOsClient,
-        YoutubeApiClient.androidSdkless,
-        YoutubeApiClient.ios,
-        YoutubeApiClient.tv,
-      ];
+    visionOsClient,
+    YoutubeApiClient.androidSdkless,
+    YoutubeApiClient.ios,
+    YoutubeApiClient.tv,
+  ];
 
   static const _chunkBytes = 2 * 1024 * 1024;
 
@@ -176,44 +165,53 @@ class YoutubeService {
     final yt = YoutubeExplode();
     final h = httpClient ?? http.Client();
     Object? lastError;
+    final attempts = <String>[];
     try {
-      for (final client in clients ?? audioClients) {
-        StreamManifest manifest;
-        try {
-          manifest = await yt.videos.streamsClient
-              .getManifest(videoId, ytClients: [client])
-              .timeout(const Duration(seconds: 30));
-        } catch (e) {
-          lastError = e;
-          continue;
-        }
-        final info = pickAudioStream(manifest);
-        if (info == null) {
-          lastError = YoutubeImportException('no audio');
-          continue;
-        }
-        final ext = _extFor(info);
-        final dest = File('$destDir/$fileStem.$ext');
-        await dest.parent.create(recursive: true);
-        try {
-          await _downloadRanged(
-            h,
-            info.url,
-            info.size.totalBytes,
-            dest,
-            userAgent: _clientUa(client),
-            onProgress: onProgress,
-          );
-          return dest.path;
-        } catch (e) {
-          lastError = e;
-          if (await dest.exists()) await dest.delete();
-          continue;
+      // Up to three rounds: YouTube intermittently answers "unavailable" /
+      // rate-limited for a few seconds; a short pause usually clears it.
+      for (var round = 0; round < 3; round++) {
+        if (round > 0) await Future<void>.delayed(Duration(seconds: round == 1 ? 5 : 12));
+        for (final client in clients ?? audioClients) {
+          final cname = _clientName(client);
+          StreamManifest manifest;
+          try {
+            manifest = await yt.videos.streamsClient
+                .getManifest(videoId, ytClients: [client])
+                .timeout(const Duration(seconds: 30));
+          } catch (e) {
+            lastError = e;
+            attempts.add('$cname manifest: ${e.runtimeType}');
+            continue;
+          }
+          final info = pickAudioStream(manifest);
+          if (info == null) {
+            lastError = YoutubeImportException('no audio');
+            attempts.add('$cname: no audio stream');
+            continue;
+          }
+          final ext = _extFor(info);
+          final dest = File('$destDir/$fileStem.$ext');
+          await dest.parent.create(recursive: true);
+          try {
+            await _downloadRanged(
+              h,
+              info.url,
+              info.size.totalBytes,
+              dest,
+              userAgent: _clientUa(client),
+              onProgress: onProgress,
+            );
+            return dest.path;
+          } catch (e) {
+            lastError = e;
+            attempts.add('$cname download: ${e is YoutubeImportException ? e.message : e.runtimeType}');
+            if (await dest.exists()) await dest.delete();
+            continue;
+          }
         }
       }
-      if (lastError is YoutubeImportException &&
-          lastError.message != 'no audio' &&
-          lastError.message != 'forbidden') {
+      lastAudioAttempts = List.unmodifiable(attempts);
+      if (lastError is YoutubeImportException && lastError.message != 'no audio' && lastError.message != 'forbidden') {
         throw lastError;
       }
       throw YoutubeImportException(
@@ -231,6 +229,17 @@ class YoutubeService {
       yt.close();
       if (httpClient == null) h.close();
     }
+  }
+
+  /// Per-client outcome of the last failed [downloadAudio] (diagnostics).
+  static List<String> lastAudioAttempts = const [];
+
+  static String _clientName(YoutubeApiClient c) {
+    final ctx = c.payload['context'];
+    if (ctx is Map && ctx['client'] is Map) {
+      return '${(ctx['client'] as Map)['clientName']}';
+    }
+    return 'client';
   }
 
   static String? _clientUa(YoutubeApiClient c) {
@@ -272,8 +281,7 @@ class YoutubeService {
         while (true) {
           attempt++;
           try {
-            final req = http.Request('GET', url)
-              ..headers['Range'] = 'bytes=$received-$to';
+            final req = http.Request('GET', url)..headers['Range'] = 'bytes=$received-$to';
             if (userAgent != null) req.headers['User-Agent'] = userAgent;
             final res = await h.send(req).timeout(const Duration(seconds: 20));
             status = res.statusCode;
@@ -306,23 +314,18 @@ class YoutubeService {
       await sink.close();
     }
     if (received < 1024 || (total > 0 && received < total)) {
-      throw YoutubeImportException(
-        '音轨只下载了一部分（$received / $total 字节）。请检查网络后重试。',
-      );
+      throw YoutubeImportException('音轨只下载了一部分（$received / $total 字节）。请检查网络后重试。');
     }
   }
 
   /// Prefers the original-language track (YouTube now adds AI-dubbed tracks),
   /// then a compact, non-HLS mp4/m4a stream that fits common ASR size limits.
   static AudioOnlyStreamInfo? pickAudioStream(StreamManifest manifest) {
-    var audio = manifest.audioOnly
-        .where((s) => s.container.name.toLowerCase() != 'm3u8')
-        .toList();
+    var audio = manifest.audioOnly.where((s) => s.container.name.toLowerCase() != 'm3u8').toList();
     if (audio.isEmpty) return null;
     final withTracks = audio.where((s) => s.audioTrack != null).toList();
     if (withTracks.isNotEmpty) {
-      bool original(AudioOnlyStreamInfo s) =>
-          s.audioTrack!.displayName.toLowerCase().contains('original');
+      bool original(AudioOnlyStreamInfo s) => s.audioTrack!.displayName.toLowerCase().contains('original');
       final orig = withTracks.where(original).toList();
       final def = withTracks.where((s) => s.audioTrack!.audioIsDefault).toList();
       if (orig.isNotEmpty) {
@@ -379,8 +382,7 @@ class YoutubeService {
         if (e is VideoUnplayableException && e is! VideoUnavailableException) rethrow;
         if (i < 2) {
           final limited = e is RequestLimitExceededException;
-          await Future<void>.delayed(
-              Duration(milliseconds: backoffMs * (i + 1) * (limited ? 2 : 1)));
+          await Future<void>.delayed(Duration(milliseconds: backoffMs * (i + 1) * (limited ? 2 : 1)));
         }
       }
     }
@@ -394,11 +396,11 @@ class YoutubeService {
   static List<ClosedCaptionTrackInfo> rankTracks(List<ClosedCaptionTrackInfo> all) {
     bool en(ClosedCaptionTrackInfo t) => t.language.code.toLowerCase().startsWith('en');
     int fmt(ClosedCaptionTrackInfo t) => switch (t.format.formatCode) {
-          'srv3' => 0,
-          'srv1' => 1,
-          'srv2' => 2,
-          _ => 3,
-        };
+      'srv3' => 0,
+      'srv1' => 1,
+      'srv2' => 2,
+      _ => 3,
+    };
     final english = all.where(en).toList()
       ..sort((a, b) {
         final auto = (a.isAutoGenerated ? 1 : 0) - (b.isAutoGenerated ? 1 : 0);
@@ -421,8 +423,7 @@ class YoutubeService {
     if (RegExp(r'^[\w-]{11}$').hasMatch(t)) return t;
     final uri = Uri.tryParse(t);
     if (uri == null) return null;
-    if (uri.queryParameters['v'] != null &&
-        RegExp(r'^[\w-]{11}$').hasMatch(uri.queryParameters['v']!)) {
+    if (uri.queryParameters['v'] != null && RegExp(r'^[\w-]{11}$').hasMatch(uri.queryParameters['v']!)) {
       return uri.queryParameters['v'];
     }
     if (uri.host.contains('youtu.be') && uri.pathSegments.isNotEmpty) {
