@@ -39,7 +39,10 @@ class AsrResult {
 
 class AsrClient {
   AsrClient(this._target, {http.Client? httpClient})
-      : _http = httpClient ?? http.Client();
+      : _http = httpClient ?? debugHttpClient ?? http.Client();
+
+  /// Test hook: route every ASR request through this client.
+  static http.Client? debugHttpClient;
 
   /// Builds a client for the ASR role, or throws a Chinese explanation.
   factory AsrClient.forSettings(AppSettings settings, {http.Client? httpClient}) {

@@ -1,9 +1,12 @@
+import 'dart:io';
 // Fake platform plugins so the REAL pages (player, shadowing, settings) can be
 // driven in widget tests. Every call is recorded in [pluginLog] so tests can
 // assert that a button really reached the platform (play, seek, record...).
 import 'dart:async';
 
 import 'package:audioplayers_platform_interface/audioplayers_platform_interface.dart';
+import 'package:cross_file/cross_file.dart';
+import 'package:file_picker_platform_interface/file_picker_platform_interface.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -31,11 +34,11 @@ class FakeVideoPlayer extends VideoPlayerPlatform with MockPlatformInterfaceMixi
     final id = _next++;
     _events[id] = StreamController<VideoEvent>();
     positions[id] = Duration.zero;
-    scheduleMicrotask(() => _events[id]!.add(VideoEvent(
-          eventType: VideoEventType.initialized,
-          duration: duration,
-          size: const Size(1280, 720),
-        )));
+    scheduleMicrotask(
+      () => _events[id]!.add(
+        VideoEvent(eventType: VideoEventType.initialized, duration: duration, size: const Size(1280, 720)),
+      ),
+    );
     pluginLog.add('video.create');
     return id;
   }
@@ -125,8 +128,10 @@ class FakeRecord extends RecordPlatform with MockPlatformInterfaceMixin {
 }
 
 class FakeAudioplayers extends AudioplayersPlatformInterface with MockPlatformInterfaceMixin {
+  final _events = <String, StreamController<AudioEvent>>{};
+  StreamController<AudioEvent> _ctl(String id) => _events.putIfAbsent(id, StreamController<AudioEvent>.broadcast);
   @override
-  Future<void> create(String playerId) async {}
+  Future<void> create(String playerId) async => pluginLog.add('audio.create');
   @override
   Future<void> dispose(String playerId) async {}
   @override
@@ -148,8 +153,11 @@ class FakeAudioplayers extends AudioplayersPlatformInterface with MockPlatformIn
   @override
   Future<void> setPlaybackRate(String playerId, double playbackRate) async {}
   @override
-  Future<void> setSourceUrl(String playerId, String url, {bool? isLocal, String? mimeType}) async =>
-      pluginLog.add('audio.source:$url');
+  Future<void> setSourceUrl(String playerId, String url, {bool? isLocal, String? mimeType}) async {
+    pluginLog.add('audio.source:$url');
+    scheduleMicrotask(() => _ctl(playerId).add(const AudioEvent(eventType: AudioEventType.prepared, isPrepared: true)));
+  }
+
   @override
   Future<void> setSourceBytes(String playerId, Uint8List bytes, {String? mimeType}) async {}
   @override
@@ -165,8 +173,7 @@ class FakeAudioplayers extends AudioplayersPlatformInterface with MockPlatformIn
   @override
   Future<void> emitError(String playerId, String code, String message) async {}
   @override
-  Stream<AudioEvent> getEventStream(String playerId) =>
-      Stream.value(const AudioEvent(eventType: AudioEventType.prepared, isPrepared: true));
+  Stream<AudioEvent> getEventStream(String playerId) => _ctl(playerId).stream;
 }
 
 class FakeGlobalAudio extends GlobalAudioplayersPlatformInterface with MockPlatformInterfaceMixin {
@@ -192,7 +199,52 @@ class FakeWakelock extends WakelockPlusPlatformInterface with MockPlatformInterf
 late FakeVideoPlayer fakeVideo;
 late FakeRecord fakeRecord;
 
+/// Queue of answers for the next FilePicker.pickFiles calls; empty = cancel.
+final filePicks = <List<String>>[];
+
+class FakeFilePicker extends FilePickerPlatform with MockPlatformInterfaceMixin {
+  @override
+  Future<List<PlatformFile>> pickFiles({
+    String? dialogTitle,
+    String? initialDirectory,
+    FileType type = FileType.any,
+    List<String>? allowedExtensions,
+    Function(FilePickerStatus)? onFileLoading,
+    int compressionQuality = 0,
+    AndroidOptions androidOptions = const AndroidOptions(),
+    DarwinOptions darwinOptions = const DarwinOptions(),
+    WindowsOptions windowsOptions = const WindowsOptions(),
+    LinuxOptions linuxOptions = const LinuxOptions(),
+    WebOptions webOptions = const WebOptions(),
+  }) async {
+    pluginLog.add('picker.${type.name}');
+    if (filePicks.isEmpty) return const [];
+    return [for (final p in filePicks.removeAt(0)) _LocalPick(File(p))];
+  }
+}
+
+final class _LocalPick extends PlatformFile {
+  _LocalPick(this.file);
+  final File file;
+  @override
+  String get name => file.uri.pathSegments.last;
+  @override
+  Uri get uri => file.uri;
+  @override
+  XFile get xFile => XFile(file.path);
+  @override
+  int? lengthSync() => file.lengthSync();
+  @override
+  Future<int?> length() async => file.lengthSync();
+  @override
+  Future<Uint8List> readAsBytes() => file.readAsBytes();
+  @override
+  Stream<Uint8List> readAsByteStream() => file.openRead().map(Uint8List.fromList);
+}
+
 void installFakePlugins() {
+  FilePickerPlatform.instance = FakeFilePicker();
+  filePicks.clear();
   fakeVideo = FakeVideoPlayer();
   fakeRecord = FakeRecord();
   VideoPlayerPlatform.instance = fakeVideo;
@@ -201,7 +253,11 @@ void installFakePlugins() {
   GlobalAudioplayersPlatformInterface.instance = FakeGlobalAudio();
   WakelockPlusPlatformInterface.instance = FakeWakelock();
   PackageInfo.setMockInitialValues(
-    appName: '看片跟读', packageName: 'io.github.henryham88.vlog_english', version: '0.1.3', buildNumber: '4', buildSignature: '',
+    appName: '看片跟读',
+    packageName: 'io.github.henryham88.vlog_english',
+    version: '0.1.3',
+    buildNumber: '4',
+    buildSignature: '',
   );
   final m = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
   // permission_handler: everything granted.

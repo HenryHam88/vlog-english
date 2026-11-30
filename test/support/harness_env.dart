@@ -28,34 +28,40 @@ void installFakePlatform({String? tempDir}) {
   final tmp = tempDir ?? Directory.systemTemp.createTempSync('vlog_harness').path;
   SharedPreferences.setMockInitialValues({});
   final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
-  messenger.setMockMethodCallHandler(
-    const MethodChannel('plugins.flutter.io/path_provider'),
-    (call) async => tmp,
-  );
-  messenger.setMockMethodCallHandler(
-    const MethodChannel('vlog_english/media'),
-    (call) async {
-      final a = (call.arguments as Map).cast<String, dynamic>();
-      mediaCalls.add(call.method);
-      switch (call.method) {
-        case 'audioDurationMs':
-          final r = await Process.run('ffprobe', [
-            '-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', a['src'] as String,
-          ]);
-          final sec = double.tryParse((r.stdout as String).trim());
-          return sec == null ? null : (sec * 1000).round();
-        case 'sliceAudio':
-        case 'extractAudio':
-          final args = <String>['-y', '-v', 'error'];
-          if (call.method == 'sliceAudio') {
-            args.addAll(['-ss', '${(a['startMs'] as int) / 1000}', '-to', '${(a['endMs'] as int) / 1000}']);
-          }
-          args.addAll(['-i', a['src'] as String, '-vn', '-ac', '1', '-c:a', 'aac', '-b:a', '48k', a['dest'] as String]);
-          final r = await Process.run('ffmpeg', args);
-          if (r.exitCode != 0) throw PlatformException(code: 'slice', message: '${r.stderr}');
-          return a['dest'];
-      }
-      return null;
-    },
-  );
+  messenger.setMockMethodCallHandler(const MethodChannel('plugins.flutter.io/path_provider'), (call) async => tmp);
+  installMediaChannel();
+}
+
+/// The app's native MediaExtractor/MediaMuxer channel, stood in by ffmpeg.
+void installMediaChannel() {
+  final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+  messenger.setMockMethodCallHandler(const MethodChannel('vlog_english/media'), (call) async {
+    final a = (call.arguments as Map).cast<String, dynamic>();
+    mediaCalls.add(call.method);
+    switch (call.method) {
+      case 'audioDurationMs':
+        final r = await Process.run('ffprobe', [
+          '-v',
+          'error',
+          '-show_entries',
+          'format=duration',
+          '-of',
+          'csv=p=0',
+          a['src'] as String,
+        ]);
+        final sec = double.tryParse((r.stdout as String).trim());
+        return sec == null ? null : (sec * 1000).round();
+      case 'sliceAudio':
+      case 'extractAudio':
+        final args = <String>['-y', '-v', 'error'];
+        if (call.method == 'sliceAudio') {
+          args.addAll(['-ss', '${(a['startMs'] as int) / 1000}', '-to', '${(a['endMs'] as int) / 1000}']);
+        }
+        args.addAll(['-i', a['src'] as String, '-vn', '-ac', '1', '-c:a', 'aac', '-b:a', '48k', a['dest'] as String]);
+        final r = await Process.run('ffmpeg', args);
+        if (r.exitCode != 0) throw PlatformException(code: 'slice', message: '${r.stderr}');
+        return a['dest'];
+    }
+    return null;
+  });
 }

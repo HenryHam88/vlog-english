@@ -14,6 +14,7 @@ import 'package:wakelock_plus/wakelock_plus.dart';
 import 'package:youtube_player_flutter/youtube_player_flutter.dart';
 
 import '../../models/models.dart';
+import '../../services/models_config/model_config.dart';
 import '../../services/user_facing_error.dart';
 import '../../services/playback.dart';
 import '../../state/controllers.dart';
@@ -373,7 +374,8 @@ class _PlayerPageState extends State<PlayerPage> {
   Future<void> _organize() async {
     setState(() {
       _busy = true;
-      _status = '正在用 DeepSeek 翻译并轻度整理英文（不会改时间轴）…';
+      final model = context.read<SettingsController>().settings.resolve(ModelRole.organize)?.model;
+      _status = '正在用 ${model ?? 'AI'} 翻译并轻度整理英文（不会改时间轴）…';
     });
     final library = context.read<LibraryController>();
     try {

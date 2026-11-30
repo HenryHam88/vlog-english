@@ -74,19 +74,27 @@ Future<void> settle(WidgetTester tester, [int frames = 30]) async {
 }
 
 /// Scrolls the main list until [f] is built (lazy lists), both directions.
+bool present(Finder f) {
+  try {
+    return f.evaluate().isNotEmpty;
+  } on StateError {
+    return false;
+  }
+}
+
 Future<void> reveal(WidgetTester tester, Finder f) async {
-  if (f.evaluate().isNotEmpty) return;
+  if (present(f)) return;
   final candidates = find.byType(Scrollable).hitTestable().evaluate().toList();
   if (candidates.isEmpty) return;
   // the tallest vertical list on top
   candidates.sort((a, b) => (b.size?.height ?? 0).compareTo(a.size?.height ?? 0));
   final target = find.byElementPredicate((e) => e == candidates.first);
   for (final dy in [-300.0, 300.0]) {
-    for (var i = 0; i < 20 && f.evaluate().isEmpty; i++) {
+    for (var i = 0; i < 20 && !present(f); i++) {
       await tester.drag(target, Offset(0, dy), warnIfMissed: false);
       await tester.pump(const Duration(milliseconds: 50));
     }
-    if (f.evaluate().isNotEmpty) return;
+    if (present(f)) return;
   }
 }
 
@@ -135,4 +143,12 @@ String resultCardText(WidgetTester tester) {
 Future<void> systemBack(WidgetTester tester) async {
   await tester.binding.handlePopRoute();
   await settle(tester);
+}
+
+/// Alternate real time and fake frames so mixed real/fake async chains finish.
+Future<void> drain(WidgetTester tester, [int rounds = 10]) async {
+  for (var i = 0; i < rounds; i++) {
+    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+    await tester.pump(const Duration(milliseconds: 50));
+  }
 }

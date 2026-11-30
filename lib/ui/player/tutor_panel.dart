@@ -4,6 +4,7 @@ import 'package:provider/provider.dart';
 import '../../models/models.dart';
 import '../../services/llm_client.dart';
 import '../../services/models_config/model_config.dart';
+import '../../services/user_facing_error.dart';
 import '../../state/controllers.dart';
 import '../../theme/app_theme.dart';
 import '../widgets/app_buttons.dart';
@@ -88,7 +89,7 @@ class _TutorPanelState extends State<TutorPanel> {
         );
       }
     } catch (e) {
-      if (mounted) setState(() => _error = '$e');
+      if (mounted) setState(() => _error = userFacingError(e));
     } finally {
       if (mounted) setState(() => _busy = false);
     }
