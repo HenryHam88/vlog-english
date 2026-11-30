@@ -5,7 +5,11 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../../models/models.dart';
 import '../../state/controllers.dart';
+import '../../services/models_config/model_config.dart';
+import '../../services/settings_store.dart';
 import '../widgets/app_buttons.dart';
+import 'models/providers_page.dart';
+import 'models/roles_page.dart';
 
 class SettingsPage extends StatefulWidget {
   const SettingsPage({super.key});
@@ -124,20 +128,25 @@ class _SettingsPageState extends State<SettingsPage> {
           ]),
           _Section(title: '模型与识别', children: [
             _NavTile(
-              icon: Icons.key_outlined,
-              title: 'DeepSeek',
-              subtitle: s.hasDeepseek
-                  ? '${s.organizeModel} · 已填写密钥'
-                  : '未配置。不影响只看、跟读和本地字幕',
-              onTap: () => _editDeepseek(context, settings),
+              key: const Key('tile-providers'),
+              icon: Icons.hub_outlined,
+              title: '服务商',
+              subtitle: () {
+                final n = s.providers.where((p) => p.isConfigured).length;
+                return n == 0 ? '还没有填密钥。不影响只看、跟读和本地字幕' : '已配置 $n 个 · 共 ${s.providers.length} 个';
+              }(),
+              onTap: () => Navigator.of(context).push(
+                MaterialPageRoute(builder: (_) => const ProvidersPage()),
+              ),
             ),
             _NavTile(
-              icon: Icons.mic_none_rounded,
-              title: '语音识别',
-              subtitle: s.hasAsr
-                  ? '${s.asrProvider.label} · 已填写密钥'
-                  : '未配置。可改用本地 SRT / VTT',
-              onTap: () => _editAsr(context, settings),
+              key: const Key('tile-roles'),
+              icon: Icons.tune_rounded,
+              title: '模型分配',
+              subtitle: '整理 ${_short(s, ModelRole.organize)} · 识别 ${_short(s, ModelRole.asr)}',
+              onTap: () => Navigator.of(context).push(
+                MaterialPageRoute(builder: (_) => const RolesPage()),
+              ),
             ),
           ]),
           _Section(title: '关于', children: [
@@ -180,171 +189,9 @@ class _SettingsPageState extends State<SettingsPage> {
     );
   }
 
-  Future<void> _editDeepseek(BuildContext context, SettingsController settings) async {
-    final s = settings.settings;
-    final key = TextEditingController(text: s.deepseekKey);
-    final base = TextEditingController(text: s.deepseekBaseUrl);
-    final org = TextEditingController(text: s.organizeModel);
-    final tutor = TextEditingController(text: s.tutorModel);
-    var usePro = s.tutorUsePro;
-    await showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      showDragHandle: true,
-      builder: (ctx) {
-        return Padding(
-          padding: EdgeInsets.fromLTRB(22, 0, 22, 22 + MediaQuery.viewInsetsOf(ctx).bottom),
-          child: StatefulBuilder(
-            builder: (ctx, setLocal) => SingleChildScrollView(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text('DeepSeek', style: Theme.of(ctx).textTheme.titleLarge),
-                  const SizedBox(height: 8),
-                  Text(
-                    '整理字幕使用温度约 0.2 的组织模型，默认 deepseek-flash，并关闭思考过程。'
-                    '伴学使用约 0.7 的温度；需要更细的「讲这句」时可改用 deepseek-v4-pro。'
-                    '密钥保存在系统安全存储中，不会写入日志或代码仓库。',
-                    style: Theme.of(ctx).textTheme.bodySmall,
-                  ),
-                  const SizedBox(height: 12),
-                  TextField(
-                    controller: key,
-                    obscureText: true,
-                    decoration: const InputDecoration(labelText: 'API Key'),
-                  ),
-                  const SizedBox(height: 10),
-                  TextField(
-                    controller: base,
-                    decoration: const InputDecoration(labelText: '接口地址', hintText: 'https://api.deepseek.com'),
-                  ),
-                  const SizedBox(height: 10),
-                  TextField(
-                    controller: org,
-                    decoration: const InputDecoration(labelText: '整理模型', hintText: 'deepseek-flash'),
-                  ),
-                  const SizedBox(height: 10),
-                  TextField(
-                    controller: tutor,
-                    decoration: const InputDecoration(labelText: '伴学模型', hintText: 'deepseek-flash'),
-                  ),
-                  SwitchListTile(
-                    contentPadding: EdgeInsets.zero,
-                    title: const Text('「讲这句」使用 deepseek-v4-pro'),
-                    value: usePro,
-                    onChanged: (v) => setLocal(() => usePro = v),
-                  ),
-                  PillButton(
-                    label: '保存',
-                    expand: true,
-                    onPressed: () async {
-                      await settings.update((x) {
-                        x.deepseekKey = key.text.trim();
-                        x.deepseekBaseUrl = base.text.trim().isEmpty
-                            ? 'https://api.deepseek.com'
-                            : base.text.trim();
-                        x.organizeModel = org.text.trim().isEmpty ? 'deepseek-flash' : org.text.trim();
-                        x.tutorModel = tutor.text.trim().isEmpty ? 'deepseek-flash' : tutor.text.trim();
-                        x.tutorUsePro = usePro;
-                      });
-                      if (ctx.mounted) Navigator.pop(ctx);
-                    },
-                  ),
-                  const SizedBox(height: 12),
-                ],
-              ),
-            ),
-          ),
-        );
-      },
-    );
-  }
-
-  Future<void> _editAsr(BuildContext context, SettingsController settings) async {
-    final s = settings.settings;
-    var provider = s.asrProvider;
-    final key = TextEditingController(text: s.asrKey);
-    final base = TextEditingController(
-      text: s.asrBaseUrl.isEmpty ? s.asrProvider.defaultBaseUrl : s.asrBaseUrl,
-    );
-    final model = TextEditingController(
-      text: s.asrModel.isEmpty ? s.asrProvider.defaultModel : s.asrModel,
-    );
-    await showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      showDragHandle: true,
-      builder: (ctx) {
-        return Padding(
-          padding: EdgeInsets.fromLTRB(22, 0, 22, 22 + MediaQuery.viewInsetsOf(ctx).bottom),
-          child: StatefulBuilder(
-            builder: (ctx, setLocal) => SingleChildScrollView(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text('语音识别', style: Theme.of(ctx).textTheme.titleLarge),
-                  const SizedBox(height: 8),
-                  Text(provider.hint, style: Theme.of(ctx).textTheme.bodySmall),
-                  const SizedBox(height: 12),
-                  DropdownButtonFormField<AsrProvider>(
-                    // ignore: deprecated_member_use
-                    value: provider,
-                    decoration: const InputDecoration(labelText: '服务商'),
-                    items: [
-                      for (final p in AsrProvider.values)
-                        DropdownMenuItem(value: p, child: Text(p.label)),
-                    ],
-                    onChanged: (v) {
-                      if (v == null) return;
-                      setLocal(() {
-                        provider = v;
-                        if (base.text.isEmpty || base.text == s.asrProvider.defaultBaseUrl) {
-                          base.text = v.defaultBaseUrl;
-                        }
-                        if (model.text.isEmpty || model.text == s.asrProvider.defaultModel) {
-                          model.text = v.defaultModel;
-                        }
-                      });
-                    },
-                  ),
-                  const SizedBox(height: 10),
-                  TextField(
-                    controller: key,
-                    obscureText: true,
-                    decoration: const InputDecoration(labelText: 'API Key'),
-                  ),
-                  const SizedBox(height: 10),
-                  TextField(
-                    controller: base,
-                    decoration: const InputDecoration(labelText: '接口地址'),
-                  ),
-                  const SizedBox(height: 10),
-                  TextField(
-                    controller: model,
-                    decoration: const InputDecoration(labelText: '模型'),
-                  ),
-                  const SizedBox(height: 12),
-                  PillButton(
-                    label: '保存',
-                    expand: true,
-                    onPressed: () async {
-                      await settings.update((x) {
-                        x.asrProvider = provider;
-                        x.asrKey = key.text.trim();
-                        x.asrBaseUrl = base.text.trim();
-                        x.asrModel = model.text.trim();
-                      });
-                      if (ctx.mounted) Navigator.pop(ctx);
-                    },
-                  ),
-                  const SizedBox(height: 12),
-                ],
-              ),
-            ),
-          ),
-        );
-      },
-    );
+  static String _short(AppSettings s, ModelRole role) {
+    final r = s.resolve(role);
+    return r == null ? '未设置' : r.model;
   }
 }
 
@@ -376,6 +223,7 @@ class _Section extends StatelessWidget {
 
 class _NavTile extends StatelessWidget {
   const _NavTile({
+    super.key,
     required this.icon,
     required this.title,
     this.subtitle,

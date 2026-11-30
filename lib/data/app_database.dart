@@ -23,6 +23,9 @@ class AppDatabase {
     return _db!;
   }
 
+  /// Creates the schema on an injected database (tests / harness).
+  static Future<void> createSchemaForTest(Database db) => AppDatabase()._onCreate(db, 1);
+
   Future<void> _onCreate(Database db, int version) async {
     await db.execute('''
       CREATE TABLE videos (

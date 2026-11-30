@@ -4,10 +4,12 @@ import 'package:http/http.dart' as http;
 
 import '../models/models.dart';
 import 'organize_json.dart';
+import 'models_config/api_error.dart';
+import 'models_config/model_config.dart';
 import 'settings_store.dart';
 
-class DeepseekException implements Exception {
-  DeepseekException(this.message);
+class LlmException implements Exception {
+  LlmException(this.message);
   final String message;
   @override
   String toString() => message;
@@ -19,32 +21,31 @@ class ChatTurn {
   final String content;
 }
 
-class DeepseekClient {
-  DeepseekClient(this._settings, {http.Client? httpClient})
+/// Result of a single chat call, with latency for the 测试连接 card.
+class ChatReply {
+  const ChatReply(this.content, this.latencyMs);
+  final String content;
+  final int latencyMs;
+}
+
+/// OpenAI-compatible chat client. Which provider/model it talks to comes from
+/// the role bindings in [AppSettings] (organize / tutor / tutorDeep).
+class LlmClient {
+  LlmClient(this._settings, {http.Client? httpClient})
       : _http = httpClient ?? http.Client();
 
   final AppSettings _settings;
   final http.Client _http;
 
-  Uri get _endpoint {
-    final base = _settings.deepseekBaseUrl.trim().replaceAll(RegExp(r'/$'), '');
-    final path = base.endsWith('/v1') ? '/chat/completions' : '/v1/chat/completions';
-    return Uri.parse('$base$path');
-  }
-
-  Map<String, String> get _headers => {
-        'Content-Type': 'application/json',
-        'Authorization': 'Bearer ${_settings.deepseekKey.trim()}',
-        'Accept': 'application/json',
-      };
+  static const _notConfigured =
+      '还没有设置对话模型。请到「我的 → 模型与识别 → 模型分配」选择服务商和模型。';
 
   /// Translate / lightly clean already-timed English. Does not touch timestamps.
   Future<List<OrganizePatch>> organize({
     required List<Sentence> batch,
   }) async {
-    if (!_settings.hasDeepseek) {
-      throw DeepseekException('还没有填写 DeepSeek API Key。请到「我的 → 模型与识别」中配置。');
-    }
+    final target = _settings.resolve(ModelRole.organize);
+    if (target == null) throw LlmException(_notConfigured);
     final items = [
       for (final s in batch)
         {'id': s.id, 'en': s.enText},
@@ -59,8 +60,8 @@ Rules:
 - Do not invent timestamps. Do not merge or split captions. Do not add commentary.
 ''';
     final content = jsonEncode({'sentences': items});
-    final raw = await _chat(
-      model: _settings.organizeModel,
+    final reply = await chat(
+      target,
       temperature: 0.2,
       messages: [
         {'role': 'system', 'content': system},
@@ -68,7 +69,7 @@ Rules:
       ],
       jsonMode: true,
     );
-    return OrganizeJson.parse(raw);
+    return OrganizeJson.parse(reply.content);
   }
 
   Future<String> tutor({
@@ -77,10 +78,8 @@ Rules:
     required String context,
     bool deeper = false,
   }) async {
-    if (!_settings.hasDeepseek) {
-      throw DeepseekException('还没有填写 DeepSeek API Key。请到「我的 → 模型与识别」中配置。');
-    }
-    final model = deeper ? 'deepseek-v4-pro' : _settings.effectiveTutorModel;
+    final target = _settings.resolve(deeper ? ModelRole.tutorDeep : ModelRole.tutor);
+    if (target == null) throw LlmException(_notConfigured);
     const system = '''
 你是「看片跟读」里的伴学老师。学员正在看一段英文视频。
 请用简明的简体中文回答，必要时引用英文原句。
@@ -97,71 +96,66 @@ Rules:
       for (final t in history) {'role': t.role, 'content': t.content},
       {'role': 'user', 'content': userMessage},
     ];
-    return _chat(model: model, temperature: 0.7, messages: messages, jsonMode: false);
+    final reply = await chat(target, temperature: 0.7, messages: messages, jsonMode: false);
+    return reply.content;
   }
 
-  Future<String> _chat({
-    required String model,
+  /// One chat completion. Thinking is switched off where the endpoint accepts
+  /// it; endpoints that reject the extra fields are retried without them.
+  Future<ChatReply> chat(
+    ResolvedModel target, {
     required double temperature,
     required List<Map<String, String>> messages,
-    required bool jsonMode,
+    bool jsonMode = false,
+    int? maxTokens,
+    Duration timeout = const Duration(seconds: 90),
+    String what = '调用对话模型',
   }) async {
     final body = <String, dynamic>{
-      'model': model,
+      'model': target.model,
       'temperature': temperature,
       'messages': messages,
       'stream': false,
+      'max_tokens': ?maxTokens,
+      if (jsonMode) 'response_format': {'type': 'json_object'},
     };
-    if (jsonMode) {
-      body['response_format'] = {'type': 'json_object'};
-    }
-    return _postWithThinkingFallback(body);
-  }
-
-  Future<String> _postWithThinkingFallback(Map<String, dynamic> body) async {
-    Future<http.Response> send(Map<String, dynamic> b) {
-      return _http
-          .post(_endpoint, headers: _headers, body: jsonEncode(b))
-          .timeout(const Duration(seconds: 60));
-    }
-
-    final withThinking = Map<String, dynamic>.from(body)
-      ..['thinking'] = {'type': 'disabled'};
-    var res = await send(withThinking);
-    if (res.statusCode == 400) {
-      // Some endpoints reject unknown fields; retry without thinking.
-      res = await send(body);
-    }
-    if (res.statusCode < 200 || res.statusCode >= 300) {
-      throw DeepseekException(_friendlyError(res.statusCode, res.body));
-    }
-    final decoded = jsonDecode(res.body);
-    if (decoded is! Map) {
-      throw DeepseekException('模型返回了无法解析的内容。');
-    }
-    final choices = decoded['choices'];
-    if (choices is List && choices.isNotEmpty) {
-      final msg = choices.first['message'];
-      if (msg is Map && msg['content'] != null) {
-        return msg['content'].toString();
+    final uri = buildEndpoint(target.baseUrl, '/chat/completions');
+    final headers = {
+      'Content-Type': 'application/json',
+      'Authorization': 'Bearer ${target.apiKey}',
+      'Accept': 'application/json',
+    };
+    final sw = Stopwatch()..start();
+    try {
+      Future<http.Response> send(Map<String, dynamic> b) =>
+          _http.post(uri, headers: headers, body: jsonEncode(b)).timeout(timeout);
+      final noThinking = Map<String, dynamic>.from(body)
+        ..['thinking'] = {'type': 'disabled'}
+        ..['enable_thinking'] = false;
+      var res = await send(noThinking);
+      if (res.statusCode == 400 || res.statusCode == 422) {
+        res = await send(body);
       }
+      if (res.statusCode == 400 && jsonMode) {
+        res = await send(Map.of(body)..remove('response_format'));
+      }
+      if (res.statusCode < 200 || res.statusCode >= 300) {
+        throw httpFailure(res.statusCode, utf8.decode(res.bodyBytes, allowMalformed: true), what: what);
+      }
+      final decoded = jsonDecode(utf8.decode(res.bodyBytes));
+      if (decoded is Map) {
+        final choices = decoded['choices'];
+        if (choices is List && choices.isNotEmpty) {
+          final msg = choices.first['message'];
+          if (msg is Map && msg['content'] != null && '${msg['content']}'.trim().isNotEmpty) {
+            return ChatReply('${msg['content']}', sw.elapsedMilliseconds);
+          }
+        }
+      }
+      throw ModelApiException(ApiErrorKind.unknown, '$what失败：模型没有返回内容。');
+    } catch (e) {
+      throw transportFailure(e, what: what);
     }
-    throw DeepseekException('模型没有返回内容。');
-  }
-
-  static String _friendlyError(int status, String body) {
-    if (status == 401 || status == 403) {
-      return 'API Key 无效或没有权限（$status）。请检查「我的 → 模型与识别」。';
-    }
-    if (status == 429) {
-      return '请求过多（429），请稍后再试。';
-    }
-    if (status >= 500) {
-      return 'DeepSeek 服务暂时不可用（$status），请稍后再试。';
-    }
-    var snippet = body.trim();
-    if (snippet.length > 240) snippet = '${snippet.substring(0, 240)}…';
-    return '请求失败（$status）。$snippet';
   }
 }
 

@@ -2,102 +2,162 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:http/http.dart' as http;
+import 'package:http_parser/http_parser.dart';
 
 import '../../models/models.dart';
+import '../models_config/api_error.dart';
+import '../models_config/model_config.dart';
 import '../settings_store.dart';
 
 class AsrException implements Exception {
-  AsrException(this.message);
+  AsrException(this.message, {this.kind});
+  factory AsrException.from(ModelApiException e) => AsrException(e.message, kind: e.kind);
   final String message;
+  final ApiErrorKind? kind;
   @override
   String toString() => message;
 }
 
+/// Output of one transcription call.
+class AsrResult {
+  const AsrResult({
+    required this.cues,
+    required this.timed,
+    required this.text,
+    required this.latencyMs,
+  });
+
+  final List<TimedCue> cues;
+
+  /// False when the provider returned plain text only (no segment times).
+  /// The pipeline then transcribes shorter windows and spreads sentences
+  /// over each window so the roller still follows playback.
+  final bool timed;
+  final String text;
+  final int latencyMs;
+}
+
 class AsrClient {
-  AsrClient(this._settings, {http.Client? httpClient})
+  AsrClient(this._target, {http.Client? httpClient})
       : _http = httpClient ?? http.Client();
 
-  final AppSettings _settings;
-  final http.Client _http;
-
-  Future<List<TimedCue>> transcribeFile(String path) async {
-    if (!_settings.hasAsr) {
+  /// Builds a client for the ASR role, or throws a Chinese explanation.
+  factory AsrClient.forSettings(AppSettings settings, {http.Client? httpClient}) {
+    final target = settings.resolve(ModelRole.asr);
+    if (target == null) {
       throw AsrException(
-        '还没有配置语音识别。请到「我的 → 模型与识别」填写 ${_settings.asrProvider.label} 的接口和密钥；'
+        '还没有配置语音识别。请到「我的 → 模型与识别」给「语音识别」选一个已填密钥的服务商和模型；'
         '也可以直接导入本地 SRT / VTT 字幕。',
       );
     }
-    switch (_settings.asrProvider) {
-      case AsrProvider.aliyunBailian:
-        return _dashscope(path);
-      case AsrProvider.openaiWhisper:
-      case AsrProvider.groqWhisper:
-      case AsrProvider.funasrSenseVoice:
-      case AsrProvider.whisperX:
-        return _openaiCompatible(path);
-      case AsrProvider.deepgram:
-        return _deepgram(path);
-      case AsrProvider.azureMai:
-      case AsrProvider.tencent:
-      case AsrProvider.xunfei:
-        throw AsrException(
-          '${_settings.asrProvider.label} 需要填写已对接好的 OpenAI 兼容或官方 HTTP 地址。'
-          '当前还未内置该厂商的专用协议，请将「接口地址」设为可用的转写终结点，或改用本地 SRT。',
-        );
+    return AsrClient(target, httpClient: httpClient);
+  }
+
+  final ResolvedModel _target;
+  final http.Client _http;
+
+  ResolvedModel get target => _target;
+
+  /// Largest single upload this provider accepts comfortably.
+  int get maxUploadBytes => switch (_target.format) {
+        ApiFormat.dashscope => _target.model.contains('filetrans') ? 100 << 20 : 7 << 20,
+        ApiFormat.openai => 20 << 20,
+        ApiFormat.deepgram => 100 << 20,
+      };
+
+  Future<List<TimedCue>> transcribeFile(String path) async => (await transcribe(path)).cues;
+
+  Future<AsrResult> transcribe(String path) async {
+    final sw = Stopwatch()..start();
+    try {
+      final (cues, timed, text) = switch (_target.format) {
+        ApiFormat.dashscope => await _dashscope(path),
+        ApiFormat.openai => await _openaiCompatible(path),
+        ApiFormat.deepgram => await _deepgram(path),
+      };
+      return AsrResult(cues: cues, timed: timed, text: text, latencyMs: sw.elapsedMilliseconds);
+    } on AsrException {
+      rethrow;
+    } catch (e) {
+      throw AsrException.from(transportFailure(e, what: '语音识别'));
     }
   }
 
-  Future<List<TimedCue>> _openaiCompatible(String path) async {
-    final base = _settings.effectiveAsrBaseUrl.replaceAll(RegExp(r'/$'), '');
-    final uri = Uri.parse(
-      base.endsWith('/v1')
-          ? '$base/audio/transcriptions'
-          : '$base/v1/audio/transcriptions',
-    );
-    final req = http.MultipartRequest('POST', uri)
-      ..headers['Authorization'] = 'Bearer ${_settings.asrKey.trim()}'
-      ..fields['model'] = _settings.effectiveAsrModel
-      ..fields['response_format'] = 'verbose_json'
-      ..fields['timestamp_granularities[]'] = 'segment'
-      ..files.add(await http.MultipartFile.fromPath('file', path));
-    final streamed = await _http.send(req).timeout(const Duration(minutes: 5));
-    final body = await streamed.stream.bytesToString();
-    if (streamed.statusCode < 200 || streamed.statusCode >= 300) {
-      throw AsrException(_httpError(streamed.statusCode, body));
-    }
-    return parseVerboseJson(body);
+  static String _mimeFor(String path) {
+    final name = path.split(RegExp(r'[/\\\\]')).last.toLowerCase();
+    if (name.endsWith('.wav')) return 'audio/wav';
+    if (name.endsWith('.mp3')) return 'audio/mpeg';
+    if (name.endsWith('.webm')) return 'audio/webm';
+    if (name.endsWith('.ogg') || name.endsWith('.opus')) return 'audio/ogg';
+    if (name.endsWith('.3gp') || name.endsWith('.3gpp')) return 'audio/3gpp';
+    return 'audio/mp4';
   }
 
-  /// Aliyun DashScope multimodal-generation style request.
-  /// If the official schema changes, the error message is shown as-is so it
-  /// can be adjusted in settings or a later release.
-  Future<List<TimedCue>> _dashscope(String path) async {
-    final base = _settings.effectiveAsrBaseUrl.replaceAll(RegExp(r'/$'), '');
+  Future<(List<TimedCue>, bool, String)> _openaiCompatible(String path) async {
+    final uri = buildEndpoint(_target.baseUrl, '/audio/transcriptions');
+    Future<http.StreamedResponse> send({required bool verbose}) async {
+      final mime = _mimeFor(path).split('/');
+      final req = http.MultipartRequest('POST', uri)
+        ..headers['Authorization'] = 'Bearer ${_target.apiKey}'
+        ..fields['model'] = _target.model
+        ..fields['language'] = 'en'
+        ..files.add(await http.MultipartFile.fromPath(
+          'file',
+          path,
+          contentType: MediaType(mime.first, mime.last),
+        ));
+      if (verbose) {
+        req.fields['response_format'] = 'verbose_json';
+        req.fields['timestamp_granularities[]'] = 'segment';
+      } else {
+        req.fields['response_format'] = 'json';
+      }
+      return _http.send(req).timeout(const Duration(minutes: 5));
+    }
+
+    var res = await send(verbose: true);
+    var body = await res.stream.bytesToString().timeout(const Duration(minutes: 5));
+    if (res.statusCode == 400 || res.statusCode == 422) {
+      // Some gateways (and qwen-asr behind new-api) reject verbose_json.
+      res = await send(verbose: false);
+      body = await res.stream.bytesToString().timeout(const Duration(minutes: 5));
+    }
+    if (res.statusCode < 200 || res.statusCode >= 300) {
+      throw AsrException.from(httpFailure(res.statusCode, body, what: '语音识别'));
+    }
+    return parseOpenAiBody(body);
+  }
+
+  /// Parses an OpenAI-style body. Returns (cues, timed, text).
+  static (List<TimedCue>, bool, String) parseOpenAiBody(String body) {
+    final trimmed = body.trim();
+    if (!trimmed.startsWith('{')) {
+      // response_format=text
+      return (const <TimedCue>[], false, trimmed);
+    }
+    final decoded = jsonDecode(trimmed);
+    final text = decoded is Map ? '${decoded['text'] ?? ''}'.trim() : '';
+    final timedCues = parseVerboseJson(trimmed, allowUntimed: false);
+    if (timedCues.isNotEmpty) return (timedCues, true, text);
+    return (const <TimedCue>[], false, text);
+  }
+
+  Future<(List<TimedCue>, bool, String)> _dashscope(String path) async {
+    final base = _target.baseUrl.replaceAll(RegExp(r'/+$'), '');
     final uri = Uri.parse(
       '$base/api/v1/services/aigc/multimodal-generation/generation',
     );
     final bytes = await File(path).readAsBytes();
     if (bytes.length > 8 * 1024 * 1024) {
       throw AsrException(
-        '这段音频超过 8 MB。百炼同步接口适合短音频；请改用 SRT，或在设置里把模型换成 '
-        'qwen-audio-3.1-asr-flash-filetrans 并提供可访问的文件地址。',
+        '这段音频超过 8 MB。百炼同步接口适合短音频；请改用 SRT，或把模型换成 '
+        'qwen-audio-3.1-asr-flash-filetrans。',
       );
     }
     final b64 = base64Encode(bytes);
-    final name = path.split(RegExp(r'[/\\\\]')).last.toLowerCase();
-    final mime = name.endsWith('.wav')
-        ? 'audio/wav'
-        : name.endsWith('.mp3')
-            ? 'audio/mpeg'
-            : name.endsWith('.webm')
-                ? 'audio/webm'
-                : name.endsWith('.ogg') || name.endsWith('.opus')
-                    ? 'audio/ogg'
-                    : name.endsWith('.3gpp') || name.endsWith('.3gp')
-                        ? 'audio/3gpp'
-                        : 'audio/mp4';
+    final mime = _mimeFor(path);
     final payload = {
-      'model': _settings.effectiveAsrModel,
+      'model': _target.model,
       'input': {
         'messages': [
           {
@@ -118,42 +178,51 @@ class AsrClient {
           uri,
           headers: {
             'Content-Type': 'application/json',
-            'Authorization': 'Bearer ${_settings.asrKey.trim()}',
+            'Authorization': 'Bearer ${_target.apiKey}',
             'X-DashScope-DataInspection': 'disable',
           },
           body: jsonEncode(payload),
         )
         .timeout(const Duration(minutes: 5));
+    final body = utf8.decode(res.bodyBytes, allowMalformed: true);
     if (res.statusCode < 200 || res.statusCode >= 300) {
-      throw AsrException(_httpError(res.statusCode, res.body));
+      throw AsrException.from(httpFailure(res.statusCode, body, what: '语音识别'));
     }
-    return parseDashScope(res.body);
+    try {
+      final cues = parseDashScope(body);
+      final timed = !(cues.length == 1 && cues.first.startMs == 0 && cues.first.endMs == 1000);
+      return (timed ? cues : const <TimedCue>[], timed, cues.map((c) => c.text).join(' '));
+    } on AsrException {
+      return (const <TimedCue>[], false, '');
+    }
   }
 
-  Future<List<TimedCue>> _deepgram(String path) async {
-    final base = _settings.effectiveAsrBaseUrl.replaceAll(RegExp(r'/$'), '');
+  Future<(List<TimedCue>, bool, String)> _deepgram(String path) async {
+    final base = _target.baseUrl.replaceAll(RegExp(r'/+$'), '');
     final uri = Uri.parse(
-      '$base/v1/listen?model=${Uri.encodeQueryComponent(_settings.effectiveAsrModel)}&smart_format=true&utterances=true',
+      '$base/v1/listen?model=${Uri.encodeQueryComponent(_target.model)}&smart_format=true&utterances=true&language=en',
     );
     final bytes = await File(path).readAsBytes();
     final res = await _http
         .post(
           uri,
           headers: {
-            'Authorization': 'Token ${_settings.asrKey.trim()}',
-            'Content-Type': 'audio/mp4',
+            'Authorization': 'Token ${_target.apiKey}',
+            'Content-Type': _mimeFor(path),
           },
           body: bytes,
         )
         .timeout(const Duration(minutes: 5));
+    final body = utf8.decode(res.bodyBytes, allowMalformed: true);
     if (res.statusCode < 200 || res.statusCode >= 300) {
-      throw AsrException(_httpError(res.statusCode, res.body));
+      throw AsrException.from(httpFailure(res.statusCode, body, what: '语音识别'));
     }
-    return parseDeepgram(res.body);
+    final cues = parseDeepgram(body);
+    return (cues, cues.isNotEmpty, cues.map((c) => c.text).join(' '));
   }
 
   /// OpenAI-style verbose_json (segments with start/end in seconds).
-  static List<TimedCue> parseVerboseJson(String body) {
+  static List<TimedCue> parseVerboseJson(String body, {bool allowUntimed = true}) {
     final decoded = jsonDecode(body);
     if (decoded is! Map) return const [];
     final segs = decoded['segments'];
@@ -181,7 +250,7 @@ class AsrClient {
       return _groupWords(words);
     }
     final text = '${decoded['text'] ?? ''}'.trim();
-    if (text.isNotEmpty) {
+    if (allowUntimed && text.isNotEmpty) {
       return [TimedCue(index: 1, startMs: 0, endMs: 1000, text: text)];
     }
     return const [];
@@ -327,12 +396,5 @@ class AsrClient {
     return int.tryParse(v.toString()) ?? (double.tryParse(v.toString()) ?? 0).round();
   }
 
-  static String _httpError(int status, String body) {
-    if (status == 401 || status == 403) {
-      return '语音识别密钥无效或没有权限（$status）。';
-    }
-    var snippet = body.trim();
-    if (snippet.length > 280) snippet = '${snippet.substring(0, 280)}…';
-    return '语音识别失败（$status）。$snippet';
-  }
+
 }

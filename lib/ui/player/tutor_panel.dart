@@ -2,7 +2,8 @@ import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
 import '../../models/models.dart';
-import '../../services/deepseek_client.dart';
+import '../../services/llm_client.dart';
+import '../../services/models_config/model_config.dart';
 import '../../state/controllers.dart';
 import '../../theme/app_theme.dart';
 import '../widgets/app_buttons.dart';
@@ -55,8 +56,8 @@ class _TutorPanelState extends State<TutorPanel> {
     final trimmed = text.trim();
     if (trimmed.isEmpty) return;
     final settings = context.read<SettingsController>().settings;
-    if (!settings.hasDeepseek) {
-      setState(() => _error = '还没有填写 DeepSeek API Key。请到「我的 → 模型与识别」中配置。配置前，只看、跟读和本地字幕都可以正常使用。');
+    if (!settings.hasTutor) {
+      setState(() => _error = '还没有设置伴学模型。请到「我的 → 模型与识别 → 模型分配」选择服务商和模型。配置前，只看、跟读和本地字幕都可以正常使用。');
       return;
     }
     setState(() {
@@ -66,7 +67,7 @@ class _TutorPanelState extends State<TutorPanel> {
       _input.clear();
     });
     try {
-      final reply = await DeepseekClient(settings).tutor(
+      final reply = await LlmClient(settings).tutor(
         userMessage: trimmed,
         history: _history.take(_history.length - 1).toList(),
         context: widget.contextBlob,
@@ -109,6 +110,13 @@ class _TutorPanelState extends State<TutorPanel> {
     );
   }
 
+  String _modelLabel(BuildContext context) {
+    final settings = context.watch<SettingsController>().settings;
+    final r = settings.resolve(_deeper ? ModelRole.tutorDeep : ModelRole.tutor);
+    final name = r?.model ?? '未设置模型';
+    return _deeper ? '深入 · $name' : name;
+  }
+
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
@@ -130,7 +138,7 @@ class _TutorPanelState extends State<TutorPanel> {
                     Text('AI 伴学', style: Theme.of(context).textTheme.titleMedium),
                     const Spacer(),
                     SoftChip(
-                      label: _deeper ? 'deepseek-v4-pro' : 'deepseek-flash',
+                      label: _modelLabel(context),
                       selected: _deeper,
                       onTap: () => setState(() => _deeper = !_deeper),
                     ),
