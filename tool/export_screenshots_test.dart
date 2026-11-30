@@ -451,8 +451,8 @@ class _SettingsShot extends StatelessWidget {
             ),
           ]),
           section('模型与识别', [
-            tile(Icons.key_outlined, 'DeepSeek', '未配置。不影响只看、跟读和本地字幕'),
-            tile(Icons.mic_none_rounded, '语音识别', '未配置。可改用本地 SRT / VTT'),
+            tile(Icons.hub_outlined, '服务商', '还没有填密钥。不影响只看、跟读和本地字幕'),
+            tile(Icons.tune_rounded, '模型分配', '整理 deepseek-flash · 识别 qwen-audio-3.1-asr-flash'),
           ]),
         ]),
       ),
