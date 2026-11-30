@@ -28,7 +28,11 @@ class ConnectionTestResult {
 
 /// Provider-level calls used by the settings UI: list models and test.
 class ModelApi {
-  ModelApi({http.Client? httpClient}) : _http = httpClient ?? http.Client();
+  ModelApi({http.Client? httpClient})
+      : _http = httpClient ?? debugHttpClient ?? http.Client();
+
+  /// Widget tests inject a fake transport here.
+  static http.Client? debugHttpClient;
   final http.Client _http;
 
   /// GET {base}/models (OpenAI format). Returns sorted ids.

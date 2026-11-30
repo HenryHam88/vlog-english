@@ -32,7 +32,10 @@ class ChatReply {
 /// the role bindings in [AppSettings] (organize / tutor / tutorDeep).
 class LlmClient {
   LlmClient(this._settings, {http.Client? httpClient})
-      : _http = httpClient ?? http.Client();
+      : _http = httpClient ?? debugHttpClient ?? http.Client();
+
+  /// Widget tests inject a fake transport here.
+  static http.Client? debugHttpClient;
 
   final AppSettings _settings;
   final http.Client _http;
