@@ -63,7 +63,7 @@ List<TimedCue> alignSentencesByEnergy(
   String text,
   Pcm16 pcm,
   AsrWindow window, {
-  int snapMs = 2500,
+  int snapMs = 4500,
 }) {
   final parts = splitSentences(text);
   if (parts.isEmpty || window.lengthMs <= 0) return const [];
@@ -75,40 +75,64 @@ List<TimedCue> alignSentencesByEnergy(
   }
   final speechStart = math.max(window.startMs, first - 80);
   final speechEnd = math.min(window.endMs, last + 120);
-  final totalChars = parts.fold<int>(0, (a, b) => a + b.length);
+  final weights = [for (final x in parts) _speechWeight(x)];
+  final totalChars = weights.fold<int>(0, (a, b) => a + b);
   final totalSpeech = prof.speechMs;
   final pauses = prof.pauses(minMs: 220).where((p) => p.startMs > speechStart && p.endMs < speechEnd).toList();
 
-  // Boundary k sits between sentence k and k+1.
+  // Boundary k sits between sentence k and k+1. Its expected time comes from
+  // the character share mapped onto cumulative speech time.
+  final nb = parts.length - 1;
+  final cums = <int>[];
+  var cum = 0;
+  for (var k = 0; k < nb; k++) {
+    cum += weights[k];
+    cums.add(cum);
+  }
+  var targets = [for (final c in cums) prof.timeAtSpeech((totalSpeech * c / totalChars).round())];
+  var assigned = _assignPauses(targets, pauses, snapMs);
+  // Refine: matched pauses become anchors; unmatched boundaries are
+  // re-estimated between neighbouring anchors, then matching is repeated
+  // with a tighter tolerance. This stops early drift from piling up.
+  for (var pass = 0; pass < 2; pass++) {
+    final anchorChars = <int>[0];
+    final anchorSpeech = <int>[0];
+    for (var k = 0; k < nb; k++) {
+      if (assigned[k] < 0) continue;
+      anchorChars.add(cums[k]);
+      anchorSpeech.add(prof.speechBefore(pauses[assigned[k]].centerMs));
+    }
+    anchorChars.add(totalChars);
+    anchorSpeech.add(totalSpeech);
+    var a = 0;
+    targets = [
+      for (var k = 0; k < nb; k++)
+        () {
+          while (a + 1 < anchorChars.length - 1 && anchorChars[a + 1] <= cums[k]) {
+            a++;
+          }
+          final c0 = anchorChars[a], c1 = anchorChars[a + 1];
+          final s0 = anchorSpeech[a], s1 = anchorSpeech[a + 1];
+          final f = c1 == c0 ? 0.0 : ((cums[k] - c0) / (c1 - c0)).clamp(0.0, 1.0);
+          return prof.timeAtSpeech((s0 + (s1 - s0) * f).round());
+        }(),
+    ];
+    assigned = _assignPauses(targets, pauses, snapMs * 4 ~/ 5);
+  }
+
   final ends = <int>[]; // sentence end times
   final starts = <int>[speechStart]; // sentence start times
-  var cum = 0;
-  var lastUsed = -1;
   var prevBoundary = speechStart;
-  for (var k = 0; k < parts.length - 1; k++) {
-    cum += parts[k].length;
-    final target = prof.timeAtSpeech((totalSpeech * cum / totalChars).round());
-    var best = -1;
-    var bestScore = double.infinity;
-    for (var i = lastUsed + 1; i < pauses.length; i++) {
-      final d = (pauses[i].centerMs - target).abs();
-      if (pauses[i].centerMs > target + snapMs) break;
-      if (d > snapMs) continue;
-      final score = d - pauses[i].lengthMs * 0.5;
-      if (score < bestScore) {
-        bestScore = score;
-        best = i;
-      }
-    }
+  for (var k = 0; k < nb; k++) {
     int endMs, nextStart;
-    if (best >= 0) {
-      lastUsed = best;
-      final p = pauses[best];
+    final pi = assigned[k];
+    if (pi >= 0) {
+      final p = pauses[pi];
       final pad = math.min(120, p.lengthMs ~/ 3);
       endMs = p.startMs + pad;
       nextStart = p.endMs - pad;
     } else {
-      endMs = nextStart = target;
+      endMs = nextStart = targets[k];
     }
     if (endMs <= prevBoundary + 200) {
       endMs = prevBoundary + 200;
@@ -128,6 +152,70 @@ List<TimedCue> alignSentencesByEnergy(
         text: parts[i],
       ),
   ];
+}
+
+/// Rough spoken-length weight of a sentence: syllables (vowel groups) with a
+/// little extra per word. Tracks speaking time better than raw characters.
+int _speechWeight(String sentence) {
+  var w = 0;
+  for (final raw in sentence.split(RegExp(r'\s+'))) {
+    final word = raw.toLowerCase().replaceAll(RegExp(r'[^a-z0-9]'), '');
+    if (word.isEmpty) continue;
+    var syl = RegExp(r'[aeiouy]+').allMatches(word).length;
+    if (word.length > 3 && word.endsWith('e') && !word.endsWith('le') && syl > 1) syl--;
+    if (RegExp(r'^\d+$').hasMatch(word)) syl = word.length;
+    w += (math.max(1, syl) * 4) + 1;
+  }
+  return math.max(1, w);
+}
+
+/// Monotonic assignment of boundaries to pauses (dynamic programming):
+/// minimises total |pause centre − expected time| and leaves a boundary
+/// unmatched (-1) when no pause is within [snapMs] or matching costs more.
+List<int> _assignPauses(List<int> targets, List<Pause> pauses, int snapMs) {
+  final n = targets.length;
+  final m = pauses.length;
+  final result = List<int>.filled(n, -1);
+  if (n == 0 || m == 0) return result;
+  const inf = 1e18;
+  final skip = snapMs / 1000.0 * 0.9; // unmatched costs a little less than the worst snap
+  // f[l+1] = best cost where last matched pause index is l (l = -1 → none)
+  var f = List<double>.filled(m + 1, inf)..[0] = 0;
+  final from = List.generate(n, (_) => List<int>.filled(m + 1, -2)); // predecessor state
+  for (var k = 0; k < n; k++) {
+    final g = List<double>.filled(m + 1, inf);
+    for (var l = 0; l <= m; l++) {
+      if (f[l] >= inf) continue;
+      // skip boundary k
+      if (f[l] + skip < g[l]) {
+        g[l] = f[l] + skip;
+        from[k][l] = l;
+      }
+      for (var i = l; i < m; i++) {
+        final d = (pauses[i].centerMs - targets[k]).abs();
+        if (d > snapMs) {
+          if (pauses[i].centerMs > targets[k]) break;
+          continue;
+        }
+        final c = f[l] + d / 1000.0 - math.min(pauses[i].lengthMs, 1000) / 4000.0;
+        if (c < g[i + 1]) {
+          g[i + 1] = c;
+          from[k][i + 1] = l;
+        }
+      }
+    }
+    f = g;
+  }
+  var state = 0;
+  for (var l = 0; l <= m; l++) {
+    if (f[l] < f[state]) state = l;
+  }
+  for (var k = n - 1; k >= 0; k--) {
+    final prev = from[k][state];
+    if (prev != state) result[k] = state - 1; // matched pause index
+    state = prev;
+  }
+  return result;
 }
 
 /// What happened in one window; shown to the user as a diagnostics line.

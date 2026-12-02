@@ -220,5 +220,15 @@ class EnergyProfile {
     return lastActiveMs ?? endMs;
   }
 
+  /// Cumulative speech milliseconds before absolute time [ms].
+  int speechBefore(int ms) {
+    final end = ((ms - startMs) ~/ frameMs).clamp(0, frames);
+    var n = 0;
+    for (var f = 0; f < end; f++) {
+      if (active[f]) n++;
+    }
+    return n * frameMs;
+  }
+
   int get speechMs => active.where((a) => a).length * frameMs;
 }
