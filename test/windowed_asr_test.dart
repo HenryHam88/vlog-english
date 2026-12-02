@@ -47,6 +47,9 @@ class Synth {
 }
 
 void main() {
+  late final Synth synth;
+  setUpAll(() => synth = Synth(100)); // ≈ 9 minutes
+
   test('PCM: WAV 编码再解析保持样本不变，立体声会混成单声道', () {
     final s = Int16List.fromList([0, 100, -100, 32767, -32768]);
     final back = Pcm16.parseWav(Pcm16.encodeWav(s));
