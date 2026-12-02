@@ -144,9 +144,11 @@ class TranscribePlan {
 /// sentences, spreading time by character length. Used only for providers
 /// that return no timestamps; windows are short (≈20 s) so the estimate stays
 /// close to speech.
-List<TimedCue> spreadUntimedText(String text, {required int startMs, required int endMs}) {
+/// Splits transcript text into sentence-sized pieces (run-ons are broken at
+/// commas, else every ~16 words).
+List<String> splitSentences(String text) {
   final clean = text.replaceAll(RegExp(r'\s+'), ' ').trim();
-  if (clean.isEmpty || endMs <= startMs) return const [];
+  if (clean.isEmpty) return const [];
   final parts = <String>[];
   for (final raw in clean.split(RegExp(r'(?<=[.!?。！？])\s+'))) {
     final sentence = raw.trim();
@@ -167,6 +169,12 @@ List<TimedCue> spreadUntimedText(String text, {required int startMs, required in
     }
     if (buf.isNotEmpty) parts.add(buf.join(' '));
   }
+  return parts;
+}
+
+List<TimedCue> spreadUntimedText(String text, {required int startMs, required int endMs}) {
+  final parts = splitSentences(text);
+  if (parts.isEmpty || endMs <= startMs) return const [];
   final totalChars = parts.fold<int>(0, (a, b) => a + b.length);
   final span = endMs - startMs;
   final out = <TimedCue>[];
