@@ -11,6 +11,8 @@ import 'package:uuid/uuid.dart';
 import '../data/app_database.dart';
 import '../models/models.dart';
 import '../services/asr/asr.dart';
+import '../services/audio/pcm.dart';
+import '../services/audio/windowed_asr.dart';
 import '../services/cet_service.dart';
 import '../services/llm_client.dart';
 import '../services/models_config/model_config.dart';
@@ -375,94 +377,78 @@ class LibraryController extends ChangeNotifier {
     }
   }
 
-  /// Window used when the provider returns text without timestamps.
-  static const untimedWindowMs = 20 * 1000;
+  /// Test hook: replaces the native MediaCodec decoder.
+  static Future<int> Function(String src, String dest) audioDecoder = MediaExtract.decodeToWav;
+
+  /// Number of billed ASR uploads made by the last transcription (diagnostics).
+  int lastAsrCalls = 0;
+  List<String> lastAsrDiagnostics = const [];
 
   Future<void> _transcribePreparedAudio(VideoItem video, String audioPath) async {
     final asr = AsrClient.forSettings(_settings.settings);
-    final fileLen = await File(audioPath).length();
-    var durationMs = await MediaExtract.durationMs(audioPath) ?? 0;
-    if (durationMs <= 0) durationMs = video.durationMs ?? 0;
-    final plan = TranscribePlan.decide(
-      durationMs: durationMs,
-      fileBytes: fileLen,
-      maxUploadBytes: asr.maxUploadBytes,
-    );
-
-    if (plan.single) {
-      _setPipeline(video.id, '正在转写音轨…');
-      final r = await asr.transcribe(audioPath);
-      if (r.timed && r.cues.isNotEmpty) {
-        await attachCues(video, splitLongCues(r.cues), CaptionSource.asr);
-        return;
-      }
-      if (!r.timed && r.text.isNotEmpty && durationMs > 0 && durationMs <= untimedWindowMs * 2) {
-        await attachCues(video, spreadUntimedText(r.text, startMs: 0, endMs: durationMs), CaptionSource.asr);
-        return;
-      }
-      if (durationMs <= 0 || r.timed) {
-        throw CaptionPipelineException('识别完成，但没有得到带时间戳的句子。请改用本地 SRT / VTT。');
-      }
-      // Untimed answer for a long file: redo in short windows below.
-    }
-
-    var windowMs = plan.single ? untimedWindowMs : plan.windowMs;
-    var all = <TimedCue>[];
-    var start = 0;
-    while (start < durationMs) {
-      final end = start + windowMs > durationMs ? durationMs : start + windowMs;
-      final total = (durationMs / windowMs).ceil();
-      final index = (start / windowMs).floor() + 1;
-      _setPipeline(
-        video.id,
-        '正在转写音轨（第 $index/$total 段）…',
-        fraction: (index - 1) / total,
-      );
-      final slice = p.join(p.dirname(audioPath), '${video.id}_$start.m4a');
+    final wavPath = p.join(p.dirname(audioPath), '${video.id}_pcm.wav');
+    Pcm16 pcm;
+    try {
+      _setPipeline(video.id, '正在解码音轨…');
+      await audioDecoder(audioPath, wavPath);
+      pcm = await Pcm16.readWav(wavPath);
+    } catch (e) {
       try {
-        try {
-          await MediaExtract.sliceAudio(src: audioPath, dest: slice, startMs: start, endMs: end);
-        } catch (_) {
-          if (all.isEmpty && fileLen <= asr.maxUploadBytes) {
-            // Slicing unavailable: one whole-file request is the best we can do.
-            _setPipeline(video.id, '正在转写整段音轨…');
-            final r = await asr.transcribe(audioPath);
-            final cues = r.timed
-                ? splitLongCues(r.cues)
-                : spreadUntimedText(r.text, startMs: 0, endMs: durationMs);
-            if (cues.isEmpty) {
-              throw CaptionPipelineException('识别完成，但没有得到句子。请改用本地 SRT / VTT。');
-            }
-            await attachCues(video, cues, CaptionSource.asr);
-            return;
-          }
-          rethrow;
-        }
-        final r = await asr.transcribe(slice);
-        if (!r.timed && windowMs > untimedWindowMs) {
-          // Provider ignores timestamps: restart with short windows so the
-          // estimated times stay within a few seconds.
-          windowMs = untimedWindowMs;
-          all = <TimedCue>[];
-          start = 0;
-          continue;
-        }
-        final local = r.timed
-            ? splitLongCues(r.cues)
-            : spreadUntimedText(r.text, startMs: 0, endMs: end - start);
-        all.addAll(offsetCues(local, offsetMs: start, startIndex: all.length + 1));
-        if (all.isNotEmpty) await attachCues(video, all, CaptionSource.asr);
+        await File(wavPath).delete();
+      } catch (_) {}
+      await _transcribeWholeFile(video, audioPath, asr, decodeError: e);
+      return;
+    }
+    try {
+      final runner = WindowedTranscriber(
+        pcm: pcm,
+        transcribe: asr.transcribe,
+        tempDir: p.dirname(audioPath),
+        stem: video.id,
+      );
+      try {
+        final cues = await runner.run(
+          onProgress: (msg, frac) => _setPipeline(video.id, msg, fraction: frac),
+          onPartial: (so) => attachCues(video, List.of(so), CaptionSource.asr),
+        );
+        await attachCues(video, cues, CaptionSource.asr);
       } finally {
-        try {
-          final f = File(slice);
-          if (await f.exists()) await f.delete();
-        } catch (_) {}
+        lastAsrCalls = runner.calls;
+        lastAsrDiagnostics = [for (final d in runner.diagnostics) d.line];
       }
-      start = end;
+    } finally {
+      try {
+        await File(wavPath).delete();
+      } catch (_) {}
     }
-    if (all.isEmpty) {
-      throw CaptionPipelineException('识别完成，但没有得到句子。请改用本地 SRT / VTT。');
+  }
+
+  /// Last resort when the phone cannot decode the track: one whole-file call.
+  Future<void> _transcribeWholeFile(
+    VideoItem video,
+    String audioPath,
+    AsrClient asr, {
+    required Object decodeError,
+  }) async {
+    final len = await File(audioPath).length();
+    final reason = userFacingError(decodeError, fallback: '解码音轨失败');
+    if (len > asr.maxUploadBytes) {
+      throw CaptionPipelineException('解码音轨步骤失败，且音轨太大无法整段上传：$reason\n请改用本地 SRT / VTT。');
     }
+    _setPipeline(video.id, '解码失败，改为整段上传识别…');
+    final r = await asr.transcribe(audioPath);
+    lastAsrCalls = 1;
+    final knownMs = await MediaExtract.durationMs(audioPath) ?? video.durationMs ?? 0;
+    final List<TimedCue> cues;
+    if (r.timed && r.cues.isNotEmpty) {
+      cues = splitLongCues(r.cues);
+    } else if (r.text.trim().isNotEmpty && knownMs > 0) {
+      cues = spreadUntimedText(r.text, startMs: 0, endMs: knownMs);
+    } else {
+      throw CaptionPipelineException(
+          '识别步骤失败：${r.text.trim().isEmpty ? '返回了空文本' : '服务商没有返回时间戳，且无法得知时长'}（解码步骤此前也失败：$reason）。请改用本地 SRT / VTT。');
+    }
+    await attachCues(video, cues, CaptionSource.asr);
   }
 
   Future<void> organizeWithAi(VideoItem video) async {

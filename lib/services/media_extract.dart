@@ -35,6 +35,20 @@ class MediaExtract {
     return result;
   }
 
+  /// Decodes the audio track of [src] to a 16 kHz mono 16-bit WAV at [dest]
+  /// (MediaCodec). Returns the decoded duration in ms.
+  static Future<int> decodeToWav(String src, String dest) async {
+    try {
+      final ms = await _channel.invokeMethod<int>('decodeToWav', {'src': src, 'dest': dest});
+      if (ms == null || ms <= 0) {
+        throw CaptionPipelineException('解码音轨：解出的音频是空的。');
+      }
+      return ms;
+    } on PlatformException catch (e) {
+      throw CaptionPipelineException('解码音轨失败：${e.message ?? e.code}');
+    }
+  }
+
   static Future<int?> durationMs(String src) async {
     try {
       final result = await _channel.invokeMethod<int>('audioDurationMs', {
