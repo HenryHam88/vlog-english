@@ -415,6 +415,106 @@ void main() {
     await leavePlayer(tester);
   });
 
+  testWidgets('QA-A04 只返回文字的识别服务：解码一次、只上传一次、句子仍带时间并出现在播放页', (tester) async {
+    await pumpQaApp(tester);
+    installMediaChannel();
+    final uploads = <int>[];
+    AsrClient.debugHttpClient = MockClient((r) async {
+      uploads.add(r.bodyBytes.length);
+      // Text only, like qwen-audio-*-filetrans behind new-api.
+      return j({'task': 'transcribe', 'text': 'Good morning everyone. Welcome to my cafe. 。Let us make some coffee today.'}, 200);
+    });
+    addTearDown(() => AsrClient.debugHttpClient = null);
+    final dir = Directory.systemTemp.createTempSync('qa_asr');
+    final mp4 = File('${dir.path}/no_caption.mp4')
+      ..writeAsBytesSync(File('assets/demo/harbor_cafe.mp4').readAsBytesSync());
+    filePicks.add([mp4.path]);
+    await tapAsync(tester, find.text('导入本地视频'));
+    await tapAsync(tester, find.text('稍后再说'), ms: 800);
+    // A01 not configured → 去设置识别 opens settings
+    await tapAndSettle(tester, find.text('去设置识别'));
+    expect(find.byKey(const Key('tile-roles')), findsOneWidget);
+    await systemBack(tester);
+    // A02 configure an OpenAI-compatible ASR provider + role
+    final settings = tester.element(find.byType(Scaffold).first).read<SettingsController>();
+    await tester.runAsync(
+      () => settings.update((s) {
+        s.providers.add(
+          ModelProvider(
+            id: 'custom-qa',
+            name: 'QA 识别',
+            format: ApiFormat.openai,
+            baseUrl: 'https://asr.example/v1',
+            apiKey: 'k',
+            models: ['whisper-1'],
+          ),
+        );
+        s.roles[ModelRole.asr] = const RoleBinding(providerId: 'custom-qa', model: 'whisper-1');
+      }),
+    );
+    await drain(tester);
+    expect(find.text('开始转写'), findsOneWidget);
+    // A03 run it
+    await tapAsync(tester, find.text('开始转写'), ms: 3000);
+    for (var i = 0; i < 40 && !present(findT('识别完成')); i++) {
+      await drain(tester, 3);
+    }
+    expect(uploads.length, 1, reason: '70 秒短片只需 1 次上传，而不是按 20 秒切成 4 次');
+    expect(mediaCalls, contains('decodeToWav'));
+    expect(mediaCalls, isNot(contains('sliceAudio')));
+    expect(find.text('Welcome'), findsWidgets);
+    expect(findT('共 3 句'), findsOneWidget);
+    await leavePlayer(tester);
+  });
+
+  testWidgets('QA-A05 识别返回空文本：不反复调用，中文报错点名识别步骤', (tester) async {
+    await pumpQaApp(tester);
+    installMediaChannel();
+    final uploads = <int>[];
+    AsrClient.debugHttpClient = MockClient((r) async {
+      uploads.add(r.bodyBytes.length);
+      return j({'text': ''}, 200);
+    });
+    addTearDown(() => AsrClient.debugHttpClient = null);
+    final dir = Directory.systemTemp.createTempSync('qa_asr');
+    final mp4 = File('${dir.path}/no_caption.mp4')
+      ..writeAsBytesSync(File('assets/demo/harbor_cafe.mp4').readAsBytesSync());
+    filePicks.add([mp4.path]);
+    await tapAsync(tester, find.text('导入本地视频'));
+    await tapAsync(tester, find.text('稍后再说'), ms: 800);
+    // A01 not configured → 去设置识别 opens settings
+    await tapAndSettle(tester, find.text('去设置识别'));
+    expect(find.byKey(const Key('tile-roles')), findsOneWidget);
+    await systemBack(tester);
+    // A02 configure an OpenAI-compatible ASR provider + role
+    final settings = tester.element(find.byType(Scaffold).first).read<SettingsController>();
+    await tester.runAsync(
+      () => settings.update((s) {
+        s.providers.add(
+          ModelProvider(
+            id: 'custom-qa',
+            name: 'QA 识别',
+            format: ApiFormat.openai,
+            baseUrl: 'https://asr.example/v1',
+            apiKey: 'k',
+            models: ['whisper-1'],
+          ),
+        );
+        s.roles[ModelRole.asr] = const RoleBinding(providerId: 'custom-qa', model: 'whisper-1');
+      }),
+    );
+    await drain(tester);
+    expect(find.text('开始转写'), findsOneWidget);
+    // A03 run it
+    await tapAsync(tester, find.text('开始转写'), ms: 3000);
+    for (var i = 0; i < 40 && !present(findT('识别完成')); i++) {
+      await drain(tester, 3);
+    }
+    expect(uploads.length, 1);
+    expect(findT('识别步骤'), findsWidgets);
+    await leavePlayer(tester);
+  });
+
   testWidgets('QA-H04 删除影片：演示短片不可删；导入的影片取消保留、确认后移除', (tester) async {
     await pumpQaApp(tester);
     expect(find.byTooltip('删除'), findsNothing); // demo is protected
