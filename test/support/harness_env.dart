@@ -51,6 +51,13 @@ void installMediaChannel() {
         ]);
         final sec = double.tryParse((r.stdout as String).trim());
         return sec == null ? null : (sec * 1000).round();
+      case 'decodeToWav':
+        final dr = await Process.run('ffmpeg', [
+          '-y', '-v', 'error', '-i', a['src'] as String, '-vn', '-ac', '1', '-ar', '16000', '-c:a', 'pcm_s16le', a['dest'] as String,
+        ]);
+        if (dr.exitCode != 0) throw PlatformException(code: 'decode', message: '${dr.stderr}');
+        final pr = await Process.run('ffprobe', ['-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', a['dest'] as String]);
+        return ((double.parse((pr.stdout as String).trim())) * 1000).round();
       case 'sliceAudio':
       case 'extractAudio':
         final args = <String>['-y', '-v', 'error'];

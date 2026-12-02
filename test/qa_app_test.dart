@@ -407,7 +407,8 @@ void main() {
       await drain(tester, 3);
     }
     expect(findT('识别完成'), findsOneWidget);
-    expect(mediaCalls, contains('audioDurationMs'));
+    expect(mediaCalls, contains('decodeToWav'));
+    expect(mediaCalls, isNot(contains('sliceAudio')));
     expect(uploads, isNotEmpty);
     expect(find.text('Welcome'), findsWidgets);
     await shot(tester, 'qa_asr_done');
