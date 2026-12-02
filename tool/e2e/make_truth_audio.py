@@ -48,7 +48,10 @@ async def synth(i, text):
     await edge_tts.Communicate(text, "en-US-AriaNeural").save(mp3)
     pcm = f"{out}/s{i}.raw"
     subprocess.run(["ffmpeg","-y","-v","error","-i",mp3,"-ac","1","-ar","16000","-f","s16le",pcm],check=True)
-    return open(pcm,"rb").read()
+    import numpy as np
+    x = np.frombuffer(open(pcm,"rb").read(), dtype=np.int16)
+    loud = np.nonzero(np.abs(x) > 400)[0]   # trim TTS lead/tail padding so truth = real speech
+    return x[max(0, loud[0]-160): loud[-1]+160].tobytes()
 
 async def main():
     data = b""; truth = []

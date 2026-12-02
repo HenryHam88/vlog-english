@@ -218,6 +218,14 @@ List<int> _assignPauses(List<int> targets, List<Pause> pauses, int snapMs) {
   return result;
 }
 
+/// Cleans quirks seen from real gateways: CJK full stops injected between
+/// English sentences ("... nice. 。I usually ...") and doubled punctuation.
+String cleanAsrText(String text) {
+  var t = text.replaceAll('。', '. ').replaceAll('！', '! ').replaceAll('？', '? ');
+  t = t.replaceAllMapped(RegExp(r'([.!?])\s*\.(?!\.)'), (m) => m[1]!);
+  return t.replaceAll(RegExp(r'\s+'), ' ').trim();
+}
+
 /// What happened in one window; shown to the user as a diagnostics line.
 class WindowDiag {
   WindowDiag({
@@ -308,9 +316,9 @@ class WindowedTranscriber {
           await File(path).delete();
         } catch (_) {}
       }
-      final text = r.text.trim().isNotEmpty
-          ? r.text.trim()
-          : r.cues.map((c) => c.text).join(' ').trim();
+      final text = cleanAsrText(r.text.trim().isNotEmpty
+          ? r.text
+          : r.cues.map((c) => c.text).join(' '));
       diagnostics.add(WindowDiag(
         index: idx,
         total: windows.length,

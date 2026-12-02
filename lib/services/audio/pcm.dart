@@ -151,9 +151,12 @@ class EnergyProfile {
     }
     if (n == 0) return EnergyProfile._(startMs, frameMs, db, const [], -100);
     // Adaptive threshold between the noise floor (10th pct) and speech (90th pct).
-    final sorted = [...db]..sort();
-    final floor = sorted[(n * 0.10).floor().clamp(0, n - 1)];
-    final loud = sorted[(n * 0.90).floor().clamp(0, n - 1)];
+    // Digital silence (< -85 dB, e.g. padding or gated audio) must not drag
+    // the noise-floor estimate down, or ordinary room noise looks like speech.
+    var sorted = [...db.where((d) => d > -85)]..sort();
+    if (sorted.isEmpty) sorted = [...db]..sort();
+    final floor = sorted[(sorted.length * 0.10).floor().clamp(0, sorted.length - 1)];
+    final loud = sorted[(sorted.length * 0.90).floor().clamp(0, sorted.length - 1)];
     final thr = math.max(floor + 0.30 * (loud - floor), -60.0);
     var active = [for (final d in db) d > thr];
     // Bridge tiny dips (<80 ms) inside speech so word gaps are not pauses.
