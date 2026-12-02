@@ -16,7 +16,7 @@
   - `openai`：`POST {base}/audio/transcriptions`，multipart，先试 `verbose_json` + segment，被拒再退回 `json`；
   - `dashscope`：百炼；
   - `deepgram`：Deepgram。
-  只返回整段文本的接口按 20 秒一段重新切分，句子按字数估计时间。
+  只返回整段文本的接口：先把音轨解码成 16 kHz 单声道 WAV，按约 150 秒一窗（边界落在停顿里）上传，窗内的句子按能量/静音检测对齐到真实停顿（见下文「音轨解码与窗口转写」）。
 - `lib/services/youtube_service.dart`：用 `youtube_explode_dart` 3.x 取标题、公开英文字幕（人工优先于自动；srv3 > srv1 > srv2）。没有字幕时拉取音轨：
   - 按 VISIONOS → ANDROID → IOS → TV 的顺序依次换客户端；
   - 自己用 2 MB 的 Range 分块下载，每块有超时和重试；
@@ -30,7 +30,7 @@
 
 1. 若有公开时间轴字幕（YouTube timedtext 或本地 SRT / VTT），按 start/end 同步滚动条。优先用官方字幕。
 2. 「整理与翻译」角色的模型只翻译或轻度清理已经带时间的英文，返回 `{id, en, zh}`，调用方按 id 写回文本，时间戳保持不变。每批约 35 句。
-3. 没有字幕时，对**影片自己的音轨**做识别（与播放器同一时间零点）。YouTube 用 `youtube_explode_dart` 在后台拉取音频到应用缓存；本地视频通过 `MainActivity` 的 `vlog_english/media` 通道用 `MediaExtractor` 抽出 m4a。较长音轨可按段切开再转写，先完成的句子会先写入数据库。未配置识别时，界面会说明并引导到「模型与识别」，同时仍可导入 SRT。音轨拉取失败时，再建议本地视频 + SRT。
+3. 没有字幕时，对**影片自己的音轨**做识别（与播放器同一时间零点）。YouTube 用 `youtube_explode_dart` 在后台拉取音频到应用缓存；本地视频通过 `MainActivity` 的 `vlog_english/media` 通道用 `MediaExtractor` 抽出 m4a。音轨先由 `MediaCodec` 解码成 16 kHz 单声道 16 位 WAV（原生只做这一步），之后切窗、静音检测、对齐都在 Dart 里完成，先完成的窗口会先写入数据库。未配置识别时，界面会说明并引导到「模型与识别」，同时仍可导入 SRT。音轨拉取失败时，再建议本地视频 + SRT。
 4. 目前不分析画面，不做多模态「看图」。
 
 ## 模型配置（固定结构）
@@ -120,3 +120,19 @@ flutter build apk --release --split-per-abi
 ```
 
 签名证书指纹写在 GitHub Release 的校验一节，不要把 keystore 或 `key.properties` 提交进 git。
+
+
+## 音轨解码与窗口转写（v0.1.4）
+
+```
+音轨 (m4a/mp4/webm)
+  └─ 原生 MediaCodec 解码 → 16 kHz 单声道 WAV（PcmConvert：混音、抗混叠重采样、float/16 位）
+       └─ Dart: Pcm16 → planWindows（≈150 s，边界取附近最长停顿）
+            └─ 每窗：能量检测 → 全静音则不上传 → WAV 上传 → 文本
+                 ├─ 带 segments：直接用，加窗口偏移
+                 └─ 纯文本：splitSentences → 音节权重映射到「语音累计时长」→ DP 单调匹配停顿 → 句子起止
+```
+
+- 护栏：每窗上传前检查能量；连续 2 段有声音却返回空文本就停止并给出中文报错；每窗生成一行诊断（大小、秒数、返回字数）显示在进度里。
+- 解码失败时的最后手段：整段文件一次上传（超过上限则报错并建议 SRT）。
+- 原生 `sliceAudio`（MediaMuxer 切 m4a）已不再被管线使用。
